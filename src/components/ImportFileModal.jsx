@@ -19,6 +19,7 @@ import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import { linesFromPages, rowsFromLines } from "@pdf/rows.js";
 import { applyTemplate, matchTemplate } from "@pdf/templates.js";
 import { supabase } from "@/lib/supabaseClient";
+import { parseInventoryCsv } from "@/lib/csvImport";
 import TeachLayoutDialog from "./import/TeachLayoutDialog";
 import pdfWorker from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
 
@@ -79,6 +80,8 @@ const ImportFileModal = ({
   ).sort();
 
   const [parsedData, setParsedData] = useState([]);
+  // CSV lines that had no quantity and were counted as 1
+  const [csvNoQuantity, setCsvNoQuantity] = useState(0);
   // Rows the last Submit refused (empty name, quantity under 1); cleared as
   // soon as they are fixed.
   const [showRowProblems, setShowRowProblems] = useState(false);
@@ -114,32 +117,6 @@ const ImportFileModal = ({
     setShowSpinner(pdfParsingStatus === "parsing");
   }, [pdfParsingStatus]);
 
-  const parseCsvLine = (line) => {
-    const out = [];
-    let cur = "";
-    let inQuotes = false;
-
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (ch === '"') {
-        if (inQuotes && line[i + 1] === '"') {
-          cur += '"';
-          i++;
-        } else {
-          inQuotes = !inQuotes;
-        }
-      } else if (ch === "," && !inQuotes) {
-        out.push(cur);
-        cur = "";
-      } else {
-        cur += ch;
-      }
-    }
-
-    out.push(cur);
-    return out;
-  };
-
   const extractDataFromCSV = async (file) => {
     setPdfPages(null);
     setLayoutUse(null);
@@ -147,128 +124,18 @@ const ImportFileModal = ({
       setPdfParsingStatus && setPdfParsingStatus("parsing");
       setImportInProgress && setImportInProgress(true);
       setErrorMessage("");
+      setCsvNoQuantity(0);
 
-      const text = await file.text();
-      const lines = text.split(/\r?\n/).map((l) => l.trimEnd());
-
-      const nonEmptyLines = lines.filter(
-        (l) => String(l || "").trim().length > 0,
-      );
-      if (nonEmptyLines.length < 2) {
-        setPdfParsingStatus && setPdfParsingStatus("error");
-        setErrorMessage("CSV appears empty or missing rows.");
-        return;
-      }
-
-      const headerLine = nonEmptyLines[0];
-      const header = parseCsvLine(headerLine).map((h) => String(h).trim());
-      const idxCategory = header.findIndex(
-        (h) => h.toLowerCase() === "category",
-      );
-      const idxName = header.findIndex((h) => h.toLowerCase() === "name");
-      const idxQty = header.findIndex(
-        (h) => h.toLowerCase() === "quantity" || h.toLowerCase() === "qty",
-      );
-
-      if (idxName === -1) {
-        setPdfParsingStatus && setPdfParsingStatus("error");
-        setErrorMessage("CSV missing required column: Name");
-        return;
-      }
-
-      const items = [];
-      let currentCategory = "";
-      let currentItemName = ""; // base-name header (sticky until blank line)
-
-      const prettyStatus = (s) =>
-        String(s || "")
-          .trim()
-          .replace(/\s+/g, " ")
-          .split(" ")
-          .filter(Boolean)
-          .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-          .join(" ");
-
-      // Start data parsing after the header line we used
-      const headerIndexInLines = lines.findIndex((l) => l === headerLine);
-      const startIdx = headerIndexInLines >= 0 ? headerIndexInLines + 1 : 1;
-
-      for (let i = startIdx; i < lines.length; i++) {
-        const line = String(lines[i] ?? "");
-        const trimmedLine = line.trim();
-
-        // A fully blank row resets grouping
-        if (!trimmedLine) {
-          currentItemName = "";
-          continue;
-        }
-
-        const cols = parseCsvLine(line);
-        const rawCategory =
-          idxCategory >= 0 ? String(cols[idxCategory] ?? "").trim() : "";
-        const rawName = String(cols[idxName] ?? "").trim();
-        const rawQty = idxQty >= 0 ? String(cols[idxQty] ?? "").trim() : "";
-
-        const nameClean = rawName.replace(/\s+/g, " ").trim();
-        const qtyClean = rawQty.replace(/\s+/g, " ").trim();
-
-        // Category header rows: category set but no name
-        // Treat as a section boundary: reset any active base-name grouping
-        if (!nameClean) {
-          if (rawCategory) currentCategory = rawCategory;
-          currentItemName = "";
-          continue;
-        }
-
-        // Keep category sticky if present
-        if (rawCategory) currentCategory = rawCategory;
-
-        // Rule: Name but no qty => base item name header; subsequent rows are statuses until a blank line
-        if (nameClean && !qtyClean) {
-          currentItemName = nameClean;
-          continue;
-        }
-
-        const qty = parseInt(qtyClean, 10);
-        const finalQty = Number.isFinite(qty) && qty > 0 ? qty : 1;
-
-        if (currentItemName) {
-          // Status row under the current base name
-          items.push({
-            id: "",
-            name: currentItemName,
-            category: currentCategory || "",
-            status: prettyStatus(nameClean),
-            source: "",
-            quantity: finalQty,
-            startDate: "",
-            endDate: "",
-            location: "",
-          });
-          continue;
-        }
-
-        // Normal row when not in a base-name group
-        items.push({
-          id: "",
-          name: nameClean,
-          category: currentCategory || "",
-          status: "Available",
-          source: "",
-          quantity: finalQty,
-          startDate: "",
-          endDate: "",
-          location: "",
-        });
-      }
+      const { items, noQuantity, error } = parseInventoryCsv(await file.text());
 
       if (items.length > 0) {
         setShowRowProblems(false);
+        setCsvNoQuantity(noQuantity);
         setParsedData(withRowKeys(items));
         setPdfParsingStatus && setPdfParsingStatus("done");
       } else {
         setPdfParsingStatus && setPdfParsingStatus("error");
-        setErrorMessage("No importable rows found in CSV.");
+        setErrorMessage(error);
       }
     } catch (err) {
       console.error("CSV parse error", err);
@@ -341,6 +208,7 @@ const ImportFileModal = ({
   };
 
   const extractDataFromPDF = async (file) => {
+    setCsvNoQuantity(0);
     try {
       if (setPdfParsingStatus) setPdfParsingStatus("parsing");
       if (setImportInProgress) setImportInProgress(true);
@@ -617,6 +485,14 @@ const ImportFileModal = ({
 
         {parsedData.length > 0 && (
           <>
+            {csvNoQuantity > 0 && (
+              <div className="text-warning font-medium" role="status">
+                {csvNoQuantity === 1
+                  ? "1 line had no quantity and was set to 1."
+                  : `${csvNoQuantity} lines had no quantity and were set to 1.`}{" "}
+                Check the quantities below before importing.
+              </div>
+            )}
             {mode === "import" && (
               <div className="flex flex-col gap-2">
                 {/* Assign location to all */}

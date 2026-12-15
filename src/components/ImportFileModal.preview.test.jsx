@@ -132,3 +132,22 @@ describe("ImportFileModal scanned PDF", () => {
     expect(screen.queryByText(SCANNED_PDF_MESSAGE)).toBeNull();
   });
 });
+
+describe("CSV lines without a quantity", () => {
+  it("imports them as 1, keeps the lines under them as items, and says so", async () => {
+    const { input } = renderModal();
+    const body = "Category,Name,Quantity\nMisc,Parts organiser,\n,Copper wire,1\n,Zip ties,6\n";
+    fireEvent.change(input, { target: { files: [csv(body)] } });
+    expect(await screen.findByLabelText("Description, row 1")).toHaveValue("Parts organiser");
+    expect(screen.getByLabelText("Description, row 2")).toHaveValue("Copper wire");
+    expect(screen.getByLabelText("Description, row 3")).toHaveValue("Zip ties");
+    expect(screen.getByRole("status")).toHaveTextContent("1 line had no quantity and was set to 1.");
+  });
+
+  it("shows no notice when every line has a quantity", async () => {
+    const { input } = renderModal();
+    await loadRows(input);
+    expect(screen.queryByText(/had no quantity/)).toBeNull();
+  });
+});
+
