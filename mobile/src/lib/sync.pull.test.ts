@@ -7,19 +7,37 @@
 jest.mock('./supabase', () => ({ supabase: {} }));
 
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { pullFromSupabase, type SyncDb } from './sync';
+import { fetchAllRows, pullFromSupabase, type SyncDb } from './sync';
 
 type Result = { data: unknown[] | null; error: { code?: string; message: string } | null };
 
-/** Minimal PostgREST builder: from(table).select().eq()... awaited → results[table]. */
-function fakeSupabase(results: Record<string, Result>): SupabaseClient {
+/**
+ * Minimal PostgREST builder: from(table).select().eq().order().range()
+ * awaited → results[table], cut to the range and to the server's 1000-row
+ * cap, with the full count alongside. Every awaited request is recorded.
+ */
+const requests: { table: string; from: number; to: number }[] = [];
+function fakeSupabase(results: Record<string, Result>, opts: { count?: boolean } = {}): SupabaseClient {
   const builder = (table: string) => {
+    let from = 0;
+    let to = 999;
     const b: any = {
       select: () => b,
       eq: () => b,
-      then: (resolve: (r: Result) => unknown, reject?: (e: unknown) => unknown) =>
+      order: () => b,
+      range: (f: number, t: number) => {
+        from = f;
+        to = t;
+        return b;
+      },
+      then: (resolve: (r: unknown) => unknown, reject?: (e: unknown) => unknown) => {
+        requests.push({ table, from, to });
         // Tables a test doesn't mention come back empty.
-        Promise.resolve(results[table] ?? { data: [], error: null }).then(resolve, reject),
+        const r = results[table] ?? { data: [], error: null };
+        const page = r.data ? r.data.slice(from, Math.min(to + 1, from + 1000)) : r.data;
+        const count = opts.count === false ? null : (r.data?.length ?? null);
+        return Promise.resolve({ data: page, error: r.error, count }).then(resolve, reject);
+      },
     };
     return b;
   };
@@ -48,6 +66,7 @@ const params = {
 };
 
 beforeEach(() => {
+  requests.length = 0;
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 afterEach(() => jest.restoreAllMocks());
@@ -199,5 +218,90 @@ describe('sign-out during a pull (9.12)', () => {
     expect(db.replaceLocationsForOrg).toHaveBeenCalledTimes(1);
     expect(db.replaceRequestsForOrg).toHaveBeenCalledTimes(1);
     expect(db.replaceChecksForOrg).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('more than 1000 rows (9.3)', () => {
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `i${i}` }));
+  const itemRequests = () => requests.filter((r) => r.table === 'equipment_items');
+
+  it('up to 1000 items is still a single request', async () => {
+    const db = fakeDb();
+    await pullFromSupabase(
+      { supabase: fakeSupabase({ equipment_items: { data: rows(999), error: null } }), db },
+      params
+    );
+    expect(itemRequests()).toEqual([{ table: 'equipment_items', from: 0, to: 999 }]);
+    expect(db.replaceEquipmentForOrg.mock.calls[0][1]).toHaveLength(999);
+  });
+
+  it('2500 items arrive whole, in three requests, written once', async () => {
+    const db = fakeDb();
+    await pullFromSupabase(
+      { supabase: fakeSupabase({ equipment_items: { data: rows(2500), error: null } }), db },
+      params
+    );
+    expect(itemRequests().map((r) => r.from)).toEqual([0, 1000, 2000]);
+    expect(db.replaceEquipmentForOrg).toHaveBeenCalledTimes(1);
+    const written = db.replaceEquipmentForOrg.mock.calls[0][1];
+    expect(written).toHaveLength(2500);
+    expect(new Set(written.map((r) => r.id)).size).toBe(2500);
+  });
+
+  it('exactly 1000 items needs no second request when the count says so', async () => {
+    const db = fakeDb();
+    await pullFromSupabase(
+      { supabase: fakeSupabase({ equipment_items: { data: rows(1000), error: null } }), db },
+      params
+    );
+    expect(itemRequests()).toHaveLength(1);
+    expect(db.replaceEquipmentForOrg.mock.calls[0][1]).toHaveLength(1000);
+  });
+
+  it('without a count from the server it reads on until a short page', async () => {
+    const db = fakeDb();
+    await pullFromSupabase(
+      { supabase: fakeSupabase({ equipment_items: { data: rows(2000), error: null } }, { count: false }), db },
+      params
+    );
+    expect(itemRequests().map((r) => r.from)).toEqual([0, 1000, 2000]);
+    expect(db.replaceEquipmentForOrg.mock.calls[0][1]).toHaveLength(2000);
+  });
+
+  it('team-scoped pulls page the same way', async () => {
+    const db = fakeDb();
+    await pullFromSupabase(
+      { supabase: fakeSupabase({ equipment_items: { data: rows(1200), error: null } }), db },
+      { ...params, teamId: 't1', teamsEnabled: true }
+    );
+    expect(db.replaceEquipmentForTeam.mock.calls[0][2]).toHaveLength(1200);
+  });
+});
+
+describe('fetchAllRows', () => {
+  const key = (r: { id: string }) => r.id;
+
+  it('a failing later page fails the whole read, so nothing partial is written', async () => {
+    const page = jest.fn(async (from: number) =>
+      from === 0
+        ? { data: Array.from({ length: 2 }, (_, i) => ({ id: `a${i}` })), error: null, count: 5 }
+        : { data: null, error: { message: 'page 2 failed' }, count: null }
+    );
+    await expect(fetchAllRows(page, key, 2)).resolves.toEqual({ data: null, error: { message: 'page 2 failed' } });
+  });
+
+  it('drops a row that shows up on two pages', async () => {
+    const data = [[{ id: 'a' }, { id: 'b' }], [{ id: 'b' }, { id: 'c' }], [{ id: 'd' }]];
+    const page = jest.fn(async (from: number) => ({ data: data[from / 2] ?? [], error: null, count: 5 }));
+    const res = await fetchAllRows(page, key, 2);
+    expect(res.data?.map((r) => r.id)).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  it('trusts the count: no extra request just because the last page was full', async () => {
+    const data = [[{ id: 'a' }, { id: 'b' }], [{ id: 'c' }, { id: 'd' }], [{ id: 'e' }]];
+    const page = jest.fn(async (from: number) => ({ data: data[from / 2] ?? [], error: null, count: 4 }));
+    const res = await fetchAllRows(page, key, 2);
+    expect(res.data).toHaveLength(4);
+    expect(page).toHaveBeenCalledTimes(2);
   });
 });
