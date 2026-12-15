@@ -373,8 +373,27 @@ export function getAllLocationsByOrg(orgId: string): Location[] {
   return rows.map((r) => ({ ...r, is_active: r.is_active === 1 }));
 }
 
+/**
+ * Renames a location and, in the same step, the items stored there: items
+ * hold their location as a name, so without this they would drop out of the
+ * renamed location until the next pull. The server does the same in a trigger
+ * (cascade_location_rename), across every team in the org.
+ */
 export function renameLocationLocal(id: string, name: string): void {
-  db.runSync(`UPDATE locations SET name = ? WHERE id = ?`, [name, id]);
+  db.withTransactionSync(() => {
+    const row = db.getFirstSync<{ org_id: string; name: string }>(
+      `SELECT org_id, name FROM locations WHERE id = ?`,
+      [id]
+    );
+    db.runSync(`UPDATE locations SET name = ? WHERE id = ?`, [name, id]);
+    if (row && row.name !== name) {
+      db.runSync(`UPDATE equipment_items SET location = ? WHERE org_id = ? AND location = ?`, [
+        name,
+        row.org_id,
+        row.name,
+      ]);
+    }
+  });
 }
 
 export function setLocationActiveLocal(id: string, isActive: boolean): void {
