@@ -452,10 +452,19 @@ export async function pullFromSupabase(
     teamsEnabled: boolean;
     userId: string;
     role: Role;
+    /**
+     * Turns true when the signed-in user changed (or signed out) after this
+     * pull started. Checked right before every local write: a response that
+     * lands late must not put the previous user's rows back into the cache
+     * sign-out just cleared. SQLite writes are synchronous, so nothing can
+     * run between the check and the write.
+     */
+    isCancelled?: () => boolean;
   }
 ): Promise<void> {
   const { supabase, db } = deps;
   const { orgId, teamId, teamsEnabled, userId, role } = params;
+  const cancelled = (): boolean => params.isCancelled?.() === true;
   // Owner/admin pull every request (they review them; RLS "admins can review
   // requests"). Department heads and crew pull only their own, the same split
   // useRequests shows. (Was canManageInventory, which included dept heads.)
@@ -486,7 +495,7 @@ export async function pullFromSupabase(
     if (teamsEnabled && teamId) itemsQuery = itemsQuery.eq('team_id', teamId);
     const { data: items, error: itemsErr } = await itemsQuery;
     if (itemsErr) throw itemsErr;
-    if (items) {
+    if (items && !cancelled()) {
       if (teamsEnabled && teamId) {
         db.replaceEquipmentForTeam(orgId, teamId, items as EquipmentItem[], pending.equipment_items);
       } else {
@@ -504,7 +513,7 @@ export async function pullFromSupabase(
       .select('*')
       .eq('org_id', orgId);
     if (locsErr) throw locsErr;
-    if (locs) db.replaceLocationsForOrg(orgId, locs as Location[], pending.locations);
+    if (locs && !cancelled()) db.replaceLocationsForOrg(orgId, locs as Location[], pending.locations);
   });
 
   // Requests — admins see all, crew see their own
@@ -513,7 +522,7 @@ export async function pullFromSupabase(
     if (!isAdmin) reqQuery = reqQuery.eq('requested_by', userId);
     const { data: reqs, error: reqsErr } = await reqQuery;
     if (reqsErr) throw reqsErr;
-    if (reqs) db.replaceRequestsForOrg(orgId, reqs as EquipmentRequest[], pending.equipment_requests);
+    if (reqs && !cancelled()) db.replaceRequestsForOrg(orgId, reqs as EquipmentRequest[], pending.equipment_requests);
   });
 
   // Inventory check marks. RLS returns only marks on items this user can
@@ -532,7 +541,7 @@ export async function pullFromSupabase(
         if (code === 'PGRST205' || code === '42P01') return;
         throw checksErr;
       }
-      if (checks) db.replaceChecksForOrg(orgId, checks as ItemCheck[], pending.equipment_checks);
+      if (checks && !cancelled()) db.replaceChecksForOrg(orgId, checks as ItemCheck[], pending.equipment_checks);
     });
   }
 
