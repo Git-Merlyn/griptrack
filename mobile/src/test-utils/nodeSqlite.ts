@@ -24,6 +24,7 @@ export function openNodeSqliteDatabase() {
     };
   };
   const raw = new DatabaseSync(':memory:');
+  const counters = { prepared: 0, executed: 0 };
   const args = (params: Params) => (params ?? []).map((p) => (p === undefined ? null : p));
 
   return {
@@ -40,6 +41,19 @@ export function openNodeSqliteDatabase() {
       const row = raw.prepare(sql).get(...args(params));
       return row ? { ...row } : null;
     },
+    prepareSync(sql: string) {
+      const statement = raw.prepare(sql);
+      counters.prepared += 1;
+      return {
+        executeSync(params?: Params) {
+          counters.executed += 1;
+          return statement.run(...args(params));
+        },
+        finalizeSync(): void {},
+      };
+    },
+    /** Test-only: how many statements were prepared / rows written through them. */
+    counters,
     withTransactionSync(fn: () => void): void {
       raw.exec('BEGIN');
       try {

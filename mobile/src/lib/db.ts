@@ -258,21 +258,140 @@ export function generateId(): string {
 
 // ─── Equipment items ──────────────────────────────────────────────────────────
 
+// ─── Row specs + "write only what changed" ───────────────────────────────────
+// One place says which columns a cached row has and how to fill them, so the
+// single-row upserts and the bulk replace* helpers cannot drift apart.
+
+type Cell = string | number | null;
+interface RowSpec<T> {
+  table: string;
+  key: string;
+  columns: readonly string[];
+  values: (row: T) => Cell[];
+}
+
+const ITEM_SPEC: RowSpec<EquipmentItem> = {
+  table: 'equipment_items',
+  key: 'id',
+  columns: [
+    'id', 'org_id', 'team_id', 'item_id', 'name', 'category', 'source', 'quantity', 'reserve_min',
+    'location', 'status', 'start_date', 'end_date', 'updated_by', 'updated_at', 'created_at',
+  ],
+  values: (item) => [
+    item.id, item.org_id, item.team_id ?? null, item.item_id ?? null,
+    item.name, item.category ?? null, item.source ?? null,
+    item.quantity, item.reserve_min,
+    item.location, item.status,
+    item.start_date ?? null, item.end_date ?? null,
+    item.updated_by, item.updated_at ?? null, item.created_at,
+  ],
+};
+
+const LOCATION_SPEC: RowSpec<Location> = {
+  table: 'locations',
+  key: 'id',
+  columns: ['id', 'org_id', 'name', 'is_active'],
+  values: (loc) => [loc.id, loc.org_id, loc.name, loc.is_active ? 1 : 0],
+};
+
+const REQUEST_SPEC: RowSpec<EquipmentRequest> = {
+  table: 'equipment_requests',
+  key: 'id',
+  columns: [
+    'id', 'org_id', 'requested_by', 'requester_name', 'item_name', 'quantity', 'notes',
+    'status', 'reviewed_by', 'reviewed_at', 'created_at',
+  ],
+  values: (req) => [
+    req.id, req.org_id, req.requested_by, req.requester_name ?? null,
+    req.item_name, req.quantity, req.notes ?? null, req.status,
+    req.reviewed_by ?? null, req.reviewed_at ?? null, req.created_at,
+  ],
+};
+
+const CHECK_SPEC: RowSpec<ItemCheck> = {
+  table: 'equipment_checks',
+  key: 'item_id',
+  columns: ['item_id', 'org_id', 'checked_by', 'checked_at'],
+  values: (check) => [check.item_id, check.org_id, check.checked_by ?? null, check.checked_at ?? null],
+};
+
+function upsertSql<T>(spec: RowSpec<T>): string {
+  return `INSERT OR REPLACE INTO ${spec.table} (${spec.columns.join(', ')})
+          VALUES (${spec.columns.map(() => '?').join(', ')})`;
+}
+
+function upsertRow<T>(spec: RowSpec<T>, row: T): void {
+  db.runSync(upsertSql(spec), spec.values(row).map((v) => (v === undefined ? null : v)));
+}
+
+/**
+ * Makes the cached rows in one scope (an org, or one team of it) match what
+ * the server sent, touching only what differs.
+ *
+ * A sync used to delete the whole scope and write every row back, one parsed
+ * statement per row, on the thread that draws the screen. Most syncs change
+ * nothing, so that was thousands of writes for no effect. Now:
+ *  - a row identical to the cached copy is skipped;
+ *  - a new or changed row is written through one prepared statement;
+ *  - rows the server no longer has are removed in a single statement.
+ * Rows in `keepIds` (ops still queued) are left exactly as they are locally.
+ * Runs in one transaction: a bad row leaves the previous cache in place.
+ */
+function syncScope<T>(
+  spec: RowSpec<T>,
+  scopeSql: string,
+  scopeParams: Cell[],
+  rows: T[],
+  keepIds: readonly string[]
+): void {
+  db.withTransactionSync(() => {
+    const keep = new Set(keepIds);
+    const cached = new Map<string, Cell[]>();
+    for (const r of db.getAllSync<Record<string, Cell>>(
+      `SELECT ${spec.columns.join(', ')} FROM ${spec.table} WHERE ${scopeSql}`,
+      scopeParams
+    )) {
+      cached.set(String(r[spec.key]), spec.columns.map((c) => r[c] ?? null));
+    }
+
+    const keyIndex = spec.columns.indexOf(spec.key);
+    const incoming = new Set<string>();
+    const toWrite: Cell[][] = [];
+    for (const row of rows) {
+      const values = spec.values(row).map((v) => (v === undefined ? null : v));
+      const id = String(values[keyIndex]);
+      incoming.add(id);
+      if (keep.has(id)) continue;
+      const before = cached.get(id);
+      if (before && before.every((v, i) => v === values[i])) continue;
+      toWrite.push(values);
+    }
+
+    const gone: string[] = [];
+    for (const id of cached.keys()) {
+      if (!incoming.has(id) && !keep.has(id)) gone.push(id);
+    }
+    if (gone.length > 0) {
+      db.runSync(
+        `DELETE FROM ${spec.table} WHERE ${scopeSql}
+           AND ${spec.key} IN (SELECT value FROM json_each(?))`,
+        [...scopeParams, JSON.stringify(gone)]
+      );
+    }
+
+    if (toWrite.length > 0) {
+      const statement = db.prepareSync(upsertSql(spec));
+      try {
+        for (const values of toWrite) statement.executeSync(values);
+      } finally {
+        statement.finalizeSync();
+      }
+    }
+  });
+}
+
 export function upsertEquipmentItem(item: EquipmentItem): void {
-  db.runSync(
-    `INSERT OR REPLACE INTO equipment_items
-     (id, org_id, team_id, item_id, name, category, source, quantity, reserve_min,
-      location, status, start_date, end_date, updated_by, updated_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      item.id, item.org_id, item.team_id ?? null, item.item_id ?? null,
-      item.name, item.category ?? null, item.source ?? null,
-      item.quantity, item.reserve_min,
-      item.location, item.status,
-      item.start_date ?? null, item.end_date ?? null,
-      item.updated_by, item.updated_at ?? null, item.created_at,
-    ]
-  );
+  upsertRow(ITEM_SPEC, item);
 }
 
 export function deleteEquipmentItemLocal(id: string): void {
@@ -306,17 +425,7 @@ export function replaceEquipmentForTeam(
   items: EquipmentItem[],
   keepIds: readonly string[] = []
 ): void {
-  db.withTransactionSync(() => {
-    db.runSync(
-      `DELETE FROM equipment_items WHERE org_id = ? AND team_id = ?
-         AND id NOT IN (SELECT value FROM json_each(?))`,
-      [orgId, teamId, JSON.stringify(keepIds)]
-    );
-    const keep = new Set(keepIds);
-    for (const item of items) {
-      if (!keep.has(item.id)) upsertEquipmentItem(item);
-    }
-  });
+  syncScope(ITEM_SPEC, 'org_id = ? AND team_id = ?', [orgId, teamId], items, keepIds);
 }
 
 // Teams-off: the whole org is one flat pool (team_id null).
@@ -334,26 +443,13 @@ export function replaceEquipmentForOrg(
   items: EquipmentItem[],
   keepIds: readonly string[] = []
 ): void {
-  db.withTransactionSync(() => {
-    db.runSync(
-      `DELETE FROM equipment_items WHERE org_id = ?
-         AND id NOT IN (SELECT value FROM json_each(?))`,
-      [orgId, JSON.stringify(keepIds)]
-    );
-    const keep = new Set(keepIds);
-    for (const item of items) {
-      if (!keep.has(item.id)) upsertEquipmentItem(item);
-    }
-  });
+  syncScope(ITEM_SPEC, 'org_id = ?', [orgId], items, keepIds);
 }
 
 // ─── Locations ────────────────────────────────────────────────────────────────
 
 export function upsertLocation(loc: Location): void {
-  db.runSync(
-    `INSERT OR REPLACE INTO locations (id, org_id, name, is_active) VALUES (?, ?, ?, ?)`,
-    [loc.id, loc.org_id, loc.name, loc.is_active ? 1 : 0]
-  );
+  upsertRow(LOCATION_SPEC, loc);
 }
 
 export function getLocationsByOrg(orgId: string): Location[] {
@@ -409,17 +505,7 @@ export function replaceLocationsForOrg(
   locs: Location[],
   keepIds: readonly string[] = []
 ): void {
-  db.withTransactionSync(() => {
-    db.runSync(
-      `DELETE FROM locations WHERE org_id = ?
-         AND id NOT IN (SELECT value FROM json_each(?))`,
-      [orgId, JSON.stringify(keepIds)]
-    );
-    const keep = new Set(keepIds);
-    for (const loc of locs) {
-      if (!keep.has(loc.id)) upsertLocation(loc);
-    }
-  });
+  syncScope(LOCATION_SPEC, 'org_id = ?', [orgId], locs, keepIds);
 }
 
 // ─── Inventory check marks ────────────────────────────────────────────────────
@@ -429,11 +515,7 @@ export function getChecksByOrg(orgId: string): ItemCheck[] {
 }
 
 export function upsertCheck(check: ItemCheck): void {
-  db.runSync(
-    `INSERT OR REPLACE INTO equipment_checks (item_id, org_id, checked_by, checked_at)
-     VALUES (?, ?, ?, ?)`,
-    [check.item_id, check.org_id, check.checked_by ?? null, check.checked_at ?? null]
-  );
+  upsertRow(CHECK_SPEC, check);
 }
 
 export function deleteCheckLocal(itemId: string): void {
@@ -455,33 +537,13 @@ export function replaceChecksForOrg(
   checks: ItemCheck[],
   keepItemIds: readonly string[] = []
 ): void {
-  db.withTransactionSync(() => {
-    db.runSync(
-      `DELETE FROM equipment_checks WHERE org_id = ?
-         AND item_id NOT IN (SELECT value FROM json_each(?))`,
-      [orgId, JSON.stringify(keepItemIds)]
-    );
-    const keep = new Set(keepItemIds);
-    for (const check of checks) {
-      if (!keep.has(check.item_id)) upsertCheck(check);
-    }
-  });
+  syncScope(CHECK_SPEC, 'org_id = ?', [orgId], checks, keepItemIds);
 }
 
 // ─── Requests ─────────────────────────────────────────────────────────────────
 
 export function upsertRequest(req: EquipmentRequest): void {
-  db.runSync(
-    `INSERT OR REPLACE INTO equipment_requests
-     (id, org_id, requested_by, requester_name, item_name, quantity, notes,
-      status, reviewed_by, reviewed_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      req.id, req.org_id, req.requested_by, req.requester_name ?? null,
-      req.item_name, req.quantity, req.notes ?? null, req.status,
-      req.reviewed_by ?? null, req.reviewed_at ?? null, req.created_at,
-    ]
-  );
+  upsertRow(REQUEST_SPEC, req);
 }
 
 export function getRequestsForOrg(orgId: string): EquipmentRequest[] {
@@ -503,17 +565,7 @@ export function replaceRequestsForOrg(
   reqs: EquipmentRequest[],
   keepIds: readonly string[] = []
 ): void {
-  db.withTransactionSync(() => {
-    db.runSync(
-      `DELETE FROM equipment_requests WHERE org_id = ?
-         AND id NOT IN (SELECT value FROM json_each(?))`,
-      [orgId, JSON.stringify(keepIds)]
-    );
-    const keep = new Set(keepIds);
-    for (const req of reqs) {
-      if (!keep.has(req.id)) upsertRequest(req);
-    }
-  });
+  syncScope(REQUEST_SPEC, 'org_id = ?', [orgId], reqs, keepIds);
 }
 
 // ─── Sync queue ───────────────────────────────────────────────────────────────
