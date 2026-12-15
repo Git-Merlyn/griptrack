@@ -92,6 +92,7 @@ function fakeDb(entries: SyncQueueEntry[] = []) {
     replaceEquipmentForOrg: jest.fn(),
     replaceLocationsForOrg: jest.fn(),
     replaceRequestsForOrg: jest.fn(),
+    replaceChecksForOrg: jest.fn(),
   };
   return { db: db as jest.Mocked<SyncDb>, queue };
 }
@@ -604,12 +605,19 @@ describe('pendingRowIds / pull keeps rows with queued ops (L32)', () => {
       entry('rpc', 'move_equipment', { p_source: 'i-src', p_new_id: 'i-split', p_qty: 1 }),
       entry('insert', 'audit', { id: 'audit-row' }),
       entry('insert', 'equipment_items', '{broken'),
+      entry('rpc', 'set_equipment_checked', { p_item: 'i-tick', p_checked: true }),
+      entry('rpc', 'set_equipment_checked', { p_item: 'i-tick', p_checked: false }),
     ]);
     expect(ids).toEqual({
       equipment_items: ['i-new', 'i1', 'i-src', 'i-split'],
       locations: ['l1'],
       equipment_requests: ['r1'],
+      equipment_checks: ['i-tick'],
+      checksResetQueued: false,
     });
+    expect(
+      pendingRowIds([entry('rpc', 'reset_equipment_checks', { p_org: 'org', p_team: null })]).checksResetQueued
+    ).toBe(true);
   });
 
   it('passes the pending ids to every replace helper', async () => {

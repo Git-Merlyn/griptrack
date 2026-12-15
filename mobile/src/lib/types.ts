@@ -42,6 +42,14 @@ export interface EquipmentItem {
   created_at: string;
 }
 
+/** An inventory check mark: someone ticked this item as reviewed. */
+export interface ItemCheck {
+  item_id: string;
+  org_id: string;
+  checked_by: string | null;
+  checked_at: string | null;
+}
+
 export interface Location {
   id: string;
   org_id: string;

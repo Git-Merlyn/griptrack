@@ -16,6 +16,8 @@ import { Ionicons } from '@expo/vector-icons';
 
 import { InventoryStackParamList, EquipmentItem, canManageInventory } from '../../lib/types';
 import { useInventory } from '../../hooks/useInventory';
+import { useItemChecks, countChecked } from '../../hooks/useItemChecks';
+import { getSyncMeta, setSyncMeta } from '../../lib/db';
 import { useTeamContext } from '../../context/TeamContext';
 import { useAuthContext } from '../../context/AuthContext';
 import TeamSwitcher from '../../components/TeamSwitcher';
@@ -26,6 +28,17 @@ import { usePDFImport } from '../../hooks/usePDFImport';
 import { statusColor, getQty, qtyColor } from '../../lib/helpers';
 import IconButton from '../../components/IconButton';
 import { GapSm } from '../../components/ListSeparators';
+
+// Remembered on the device so a check survives closing the app mid-wrap.
+const CHECK_MODE_KEY = 'check_mode';
+
+function readCheckMode(): boolean {
+  try {
+    return getSyncMeta(CHECK_MODE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 type Props = NativeStackScreenProps<InventoryStackParamList, 'InventoryList'>;
 
@@ -46,14 +59,74 @@ export default function InventoryListScreen({ navigation }: Props) {
   const [refreshing, setRefreshing] = useState(false);
   const [showBelowReserve, setShowBelowReserve] = useState(false);
 
-  const displayItems = useMemo(() => {
-    if (!showBelowReserve) return filteredEquipment;
-    return filteredEquipment.filter((item) => {
-      const qty = getQty(item);
-      const reserve = Number(item.reserve_min) || 0;
-      return reserve > 0 && qty < reserve;
+  // Inventory check: tick items as reviewed (a wrap-out count). The marks are
+  // shared with the team; the mode and the "left to check" filter are local.
+  const { checks, setChecked, startNewCheck } = useItemChecks();
+  const [checkMode, setCheckMode] = useState(readCheckMode);
+  // On by default: testers want a ticked item to drop off the list while checking.
+  const [showUnchecked, setShowUnchecked] = useState(true);
+  const [resetting, setResetting] = useState(false);
+  const checkedCount = useMemo(() => countChecked(equipment, checks), [equipment, checks]);
+
+  const toggleCheckMode = useCallback(() => {
+    setCheckMode((on) => {
+      try {
+        setSyncMeta(CHECK_MODE_KEY, on ? '0' : '1');
+      } catch {
+        // Not remembered across restarts; the mode still works now.
+      }
+      return !on;
     });
-  }, [filteredEquipment, showBelowReserve]);
+    setShowUnchecked(true);
+  }, []);
+
+  const handleToggleChecked = useCallback(
+    (item: EquipmentItem) => {
+      setChecked(item, !checks.has(item.id)).catch((e: any) =>
+        Alert.alert('Not saved', e?.message ?? 'Could not save the check mark.')
+      );
+    },
+    [checks, setChecked]
+  );
+
+  const confirmNewCheck = useCallback(() => {
+    Alert.alert(
+      'Start a new check?',
+      `This clears ${checkedCount} check mark${checkedCount !== 1 ? 's' : ''} for everyone on the team. Quantities and items are not changed.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Clear marks',
+          style: 'destructive',
+          onPress: async () => {
+            setResetting(true);
+            try {
+              await startNewCheck(equipment);
+              setShowUnchecked(true);
+            } catch (e: any) {
+              Alert.alert('Not cleared', e?.message ?? 'Could not start a new check.');
+            } finally {
+              setResetting(false);
+            }
+          },
+        },
+      ],
+      { cancelable: true }
+    );
+  }, [checkedCount, equipment, startNewCheck]);
+
+  const displayItems = useMemo(() => {
+    let items = filteredEquipment;
+    if (showBelowReserve) {
+      items = items.filter((item) => {
+        const qty = getQty(item);
+        const reserve = Number(item.reserve_min) || 0;
+        return reserve > 0 && qty < reserve;
+      });
+    }
+    if (checkMode && showUnchecked) items = items.filter((item) => !checks.has(item.id));
+    return items;
+  }, [filteredEquipment, showBelowReserve, checkMode, showUnchecked, checks]);
 
   const belowReserveCount = useMemo(
     () =>
@@ -257,12 +330,84 @@ export default function InventoryListScreen({ navigation }: Props) {
           )}
         </TouchableOpacity>
 
+        <TouchableOpacity
+          onPress={toggleCheckMode}
+          className={`flex-row items-center gap-1.5 px-3 py-1.5 rounded-full border ${
+            checkMode ? 'bg-success/15 border-success/40' : 'bg-surface border-white/10'
+          }`}
+          activeOpacity={0.8}
+          accessibilityRole="button"
+          accessibilityState={{ selected: checkMode }}
+          accessibilityLabel={checkMode ? 'Inventory check, on. Turn off' : 'Inventory check. Turn on'}
+        >
+          <Ionicons
+            name="checkmark-circle-outline"
+            size={14}
+            color={checkMode ? '#2ecc71' : '#6b7280'}
+          />
+          <Text className={`text-xs font-medium ${checkMode ? 'text-success' : 'text-text'}`}>
+            Check
+          </Text>
+          {!checkMode && checkedCount > 0 && (
+            <View className="bg-success/25 rounded-full px-1.5 py-0.5">
+              <Text className="text-success text-xs font-bold">{checkedCount}</Text>
+            </View>
+          )}
+        </TouchableOpacity>
+
         {!loading && (
           <Text className="text-text text-xs ml-auto">
             {displayItems.length} item{displayItems.length !== 1 ? 's' : ''}
           </Text>
         )}
       </View>
+
+      {/* Inventory check: progress, "left to check" filter, start over */}
+      {checkMode && (
+        <View className="mx-4 mb-2 bg-surface border border-white/10 rounded-xl px-4 py-3">
+          <View className="flex-row items-center justify-between">
+            <Text className="text-slate-100 text-sm font-semibold">
+              {checkedCount} of {equipment.length} checked
+            </Text>
+            {canManage && checkedCount > 0 && (
+              <TouchableOpacity
+                onPress={confirmNewCheck}
+                disabled={resetting}
+                hitSlop={8}
+                accessibilityRole="button"
+              >
+                <Text className="text-accent text-xs font-medium">
+                  {resetting ? 'Clearing…' : 'Start new check'}
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
+          <View className="h-1.5 bg-white/10 rounded-full mt-2 overflow-hidden">
+            <View
+              className="h-1.5 bg-success rounded-full"
+              style={{ width: `${equipment.length ? (checkedCount / equipment.length) * 100 : 0}%` }}
+            />
+          </View>
+          <View className="flex-row items-center justify-between mt-2.5">
+            <Text className="text-text text-xs flex-1 mr-3">
+              Tap the circle on an item once you have reviewed it.{showUnchecked ? ' It drops off this list.' : ''}
+            </Text>
+            <TouchableOpacity
+              onPress={() => setShowUnchecked((v) => !v)}
+              className={`px-3 py-1.5 rounded-full border ${
+                showUnchecked ? 'bg-accent/15 border-accent/40' : 'bg-background border-white/10'
+              }`}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityState={{ selected: showUnchecked }}
+            >
+              <Text className={`text-xs font-medium ${showUnchecked ? 'text-accent' : 'text-text'}`}>
+                Left to check
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
 
       {/* Error */}
       {error && (
@@ -288,7 +433,9 @@ export default function InventoryListScreen({ navigation }: Props) {
             <View className="items-center justify-center pt-20">
               <Ionicons name="cube-outline" size={40} color="#374151" />
               <Text className="text-text mt-3 text-sm">
-                {showBelowReserve
+                {checkMode && showUnchecked && equipment.length > 0 && checkedCount === equipment.length
+                  ? 'Everything is checked'
+                  : showBelowReserve
                   ? 'No items below reserve'
                   : searchQuery
                   ? 'No items match your search'
@@ -300,6 +447,8 @@ export default function InventoryListScreen({ navigation }: Props) {
             <EquipmentCard
               item={item}
               onPress={() => navigation.navigate('ItemDetail', { item })}
+              checked={checkMode ? checks.has(item.id) : undefined}
+              onToggleChecked={handleToggleChecked}
             />
           )}
         />
@@ -324,7 +473,52 @@ export default function InventoryListScreen({ navigation }: Props) {
 
 // ─── Equipment card ───────────────────────────────────────────────────────────
 
-function EquipmentCard({ item, onPress }: { item: EquipmentItem; onPress: () => void }) {
+// `checked` undefined = not in an inventory check: no tick button.
+function EquipmentCard({
+  item,
+  onPress,
+  checked,
+  onToggleChecked,
+}: {
+  item: EquipmentItem;
+  onPress: () => void;
+  checked?: boolean;
+  onToggleChecked?: (item: EquipmentItem) => void;
+}) {
+  const card = <EquipmentCardBody item={item} onPress={onPress} checked={checked === true} />;
+  if (checked === undefined) return card;
+  return (
+    <View className="flex-row items-stretch gap-2">
+      <TouchableOpacity
+        onPress={() => onToggleChecked?.(item)}
+        activeOpacity={0.7}
+        className={`w-12 items-center justify-center rounded-xl border ${
+          checked ? 'bg-success/15 border-success/40' : 'bg-surface border-white/10'
+        }`}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked }}
+        accessibilityLabel={`${item.name}, ${checked ? 'checked' : 'not checked'}`}
+      >
+        <Ionicons
+          name={checked ? 'checkmark-circle' : 'ellipse-outline'}
+          size={26}
+          color={checked ? '#2ecc71' : '#6b7280'}
+        />
+      </TouchableOpacity>
+      <View className="flex-1">{card}</View>
+    </View>
+  );
+}
+
+function EquipmentCardBody({
+  item,
+  onPress,
+  checked,
+}: {
+  item: EquipmentItem;
+  onPress: () => void;
+  checked: boolean;
+}) {
   const qty = getQty(item);
   const qtyCol = qtyColor(item);
   const statusCol = statusColor(item.status);
@@ -333,7 +527,7 @@ function EquipmentCard({ item, onPress }: { item: EquipmentItem; onPress: () => 
     <TouchableOpacity
       onPress={onPress}
       activeOpacity={0.75}
-      className="bg-surface border border-white/10 rounded-xl p-4"
+      className={`bg-surface border rounded-xl p-4 ${checked ? 'border-success/40' : 'border-white/10'}`}
     >
       <View className="flex-row items-start justify-between gap-2">
         <Text className="text-accent font-semibold text-base flex-1" numberOfLines={2}>
