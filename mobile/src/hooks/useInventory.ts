@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import { matchesSearch } from '../lib/searchMatch';
 import { EquipmentItem } from '../lib/types';
 import { getEquipmentByTeam, getEquipmentByOrg } from '../lib/db';
 import { useAuthContext } from '../context/AuthContext';
@@ -62,16 +63,10 @@ export function useInventory(): UseInventoryReturn {
     setLoading(isSyncing && equipment.length === 0);
   }, [isSyncing, equipment.length]);
 
-  // Client-side search: name, category, location
+  // Client-side search: every word typed, anywhere in name, category or location
   const filteredEquipment = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return equipment;
-    return equipment.filter(
-      (item) =>
-        item.name.toLowerCase().includes(q) ||
-        (item.category ?? '').toLowerCase().includes(q) ||
-        (item.location ?? '').toLowerCase().includes(q)
-    );
+    if (!searchQuery.trim()) return equipment;
+    return equipment.filter((item) => matchesSearch(searchQuery, item.name, item.category, item.location));
   }, [equipment, searchQuery]);
 
   // Manual refresh triggers a full Supabase sync
