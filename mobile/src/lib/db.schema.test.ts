@@ -17,13 +17,26 @@ jest.mock('expo-sqlite', () => {
   return {
     openDatabaseSync: () => {
       const d = new DatabaseSync(':memory:');
-      const api = {
+      const api: any = {
         execSync: (sql: string) => d.exec(sql),
         runSync: (sql: string, params: unknown[] = []) => d.prepare(sql).run(...params),
         getAllSync: (sql: string, params: unknown[] = []) =>
           d.prepare(sql).all(...params).map(plain),
         getFirstSync: (sql: string, params: unknown[] = []) =>
           plain(d.prepare(sql).get(...params)),
+        // Counts what goes through prepared statements (the bulk writes).
+        writes: { prepared: 0, rows: 0 },
+        prepareSync: (sql: string) => {
+          const st = d.prepare(sql);
+          api.writes.prepared += 1;
+          return {
+            executeSync: (params: unknown[] = []) => {
+              api.writes.rows += 1;
+              return st.run(...params);
+            },
+            finalizeSync: () => {},
+          };
+        },
         // Same semantics as expo-sqlite 55 SQLiteDatabase.withTransactionSync.
         withTransactionSync: (task: () => void) => {
           d.exec('BEGIN');
@@ -373,5 +386,98 @@ d('local data ownership (M14)', () => {
     expect(m.getSyncQueueCount()).toBe(0);
     expect(m.getSyncMeta('owner_user_id')).toBeNull();
     expect(m.claimLocalDataFor('user-b')).toBe(false);
+  });
+});
+
+describe('replace* writes only what changed', () => {
+  const many = (n: number) => Array.from({ length: n }, (_, i) => item({ id: `i${i}`, name: `Item ${i}` }) as any);
+  const writes = (m: DbModule) => (m.db as any).writes as { prepared: number; rows: number };
+
+  it('first sync writes every row through one prepared statement', () => {
+    const m = loadDb();
+    m.initDB();
+    m.replaceEquipmentForOrg('org1', many(300));
+    expect(writes(m)).toEqual({ prepared: 1, rows: 300 });
+    expect(m.getEquipmentByOrg('org1')).toHaveLength(300);
+  });
+
+  it('a sync where nothing changed writes nothing', () => {
+    const m = loadDb();
+    m.initDB();
+    m.replaceEquipmentForOrg('org1', many(300));
+    const before = { ...writes(m) };
+    m.replaceEquipmentForOrg('org1', many(300));
+    expect(writes(m)).toEqual(before);
+    expect(m.getEquipmentByOrg('org1')).toHaveLength(300);
+  });
+
+  it('writes the one changed row, adds the new one, and drops the one the server no longer has', () => {
+    const m = loadDb();
+    m.initDB();
+    m.replaceEquipmentForOrg('org1', many(5));
+    const start = writes(m).rows;
+
+    const next = many(5).filter((r) => r.id !== 'i4');
+    next[2] = { ...next[2], quantity: 99 };
+    next.push(item({ id: 'new', name: 'New' }) as any);
+    m.replaceEquipmentForOrg('org1', next);
+
+    expect(writes(m).rows - start).toBe(2);
+    expect(m.getEquipmentById('i2')?.quantity).toBe(99);
+    expect(m.getEquipmentById('new')?.name).toBe('New');
+    expect(m.getEquipmentById('i4')).toBeNull();
+    expect(m.getEquipmentByOrg('org1')).toHaveLength(5);
+  });
+
+  it('every field counts as a change, including one going back to empty', () => {
+    const m = loadDb();
+    m.initDB();
+    m.replaceEquipmentForOrg('org1', [item({ id: 'a', category: 'Grip' }) as any]);
+    m.replaceEquipmentForOrg('org1', [item({ id: 'a', category: null }) as any]);
+    expect(m.getEquipmentById('a')?.category).toBeNull();
+  });
+
+  it('rows with queued changes are neither overwritten nor removed', () => {
+    const m = loadDb();
+    m.initDB();
+    m.replaceEquipmentForOrg('org1', [item({ id: 'a', quantity: 1 }) as any, item({ id: 'b' }) as any]);
+    m.upsertEquipmentItem(item({ id: 'a', quantity: 7 }) as any); // local, queued edit
+    m.upsertEquipmentItem(item({ id: 'local-new' }) as any); // local, queued insert
+
+    m.replaceEquipmentForOrg('org1', [item({ id: 'a', quantity: 1 }) as any], ['a', 'local-new']);
+
+    expect(m.getEquipmentById('a')?.quantity).toBe(7);
+    expect(m.getEquipmentById('local-new')).not.toBeNull();
+    expect(m.getEquipmentById('b')).toBeNull();
+  });
+
+  it('an empty answer from the server clears the scope, and only that scope', () => {
+    const m = loadDb();
+    m.initDB();
+    m.replaceEquipmentForOrg('org1', many(3));
+    m.replaceEquipmentForOrg('org2', [item({ id: 'x', org_id: 'org2' }) as any]);
+    m.replaceEquipmentForOrg('org1', []);
+    expect(m.getEquipmentByOrg('org1')).toEqual([]);
+    expect(m.getEquipmentByOrg('org2')).toHaveLength(1);
+  });
+
+  it('an item that moved into this team is written even though this team never had it', () => {
+    const m = loadDb();
+    m.initDB();
+    m.replaceEquipmentForTeam('org1', 't1', [item({ id: 'a', team_id: 't1' }) as any]);
+    m.replaceEquipmentForTeam('org1', 't2', [item({ id: 'a', team_id: 't2' }) as any]);
+    expect(m.getEquipmentById('a')?.team_id).toBe('t2');
+  });
+
+  it('locations: an unchanged list writes nothing; a deactivation is one write', () => {
+    const m = loadDb();
+    m.initDB();
+    const loc = (id: string, is_active = true) => ({ id, org_id: 'org1', name: id, is_active }) as any;
+    m.replaceLocationsForOrg('org1', [loc('l1'), loc('l2')]);
+    const start = writes(m).rows;
+    m.replaceLocationsForOrg('org1', [loc('l1'), loc('l2')]);
+    expect(writes(m).rows).toBe(start);
+    m.replaceLocationsForOrg('org1', [loc('l1'), loc('l2', false)]);
+    expect(writes(m).rows).toBe(start + 1);
   });
 });
