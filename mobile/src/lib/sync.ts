@@ -444,6 +444,69 @@ export function pendingRowIds(entries: SyncQueueEntry[]): PendingRowIds {
   return out;
 }
 
+/** PostgREST returns at most this many rows per request (max_rows). */
+export const PULL_PAGE_SIZE = 1000;
+
+type PageResult<T> = { data: T[] | null; error: unknown; count?: number | null };
+
+/**
+ * Reads every row of a query, past the server's 1000-row cap (9.3).
+ *
+ * `page(from, to)` must return the same query each time, in a stable order,
+ * limited to that range, and asking for an exact count. Built for load time:
+ *  - Up to 1000 rows it is one request, exactly as before.
+ *  - Past that, the first response says how many rows there are, and the
+ *    remaining pages are fetched at the same time, not one after another.
+ * Rows added while it runs are picked up by realtime or the next sync.
+ * Rows are de-duplicated on `key`, in case a row shifts between two pages.
+ */
+export async function fetchAllRows<T>(
+  page: (from: number, to: number) => PromiseLike<PageResult<T>>,
+  key: (row: T) => string,
+  pageSize: number = PULL_PAGE_SIZE
+): Promise<{ data: T[] | null; error: unknown }> {
+  const first = await page(0, pageSize - 1);
+  if (first.error) return { data: null, error: first.error };
+  if (!first.data) return { data: null, error: null };
+  if (first.data.length < pageSize) return { data: first.data, error: null };
+
+  const pages: T[][] = [first.data];
+  let next = 1;
+  const known = typeof first.count === 'number' ? Math.ceil(first.count / pageSize) : 0;
+  if (known > 1) {
+    const rest = await Promise.all(
+      Array.from({ length: known - 1 }, (_, n) => page((n + 1) * pageSize, (n + 2) * pageSize - 1))
+    );
+    for (const r of rest) {
+      if (r.error) return { data: null, error: r.error };
+      pages.push(r.data ?? []);
+    }
+  } else if (known === 0) {
+    // No count from the server: read on until a page comes back short.
+    // MAX_PAGES stops a misbehaving server looping us.
+    const MAX_PAGES = 200;
+    while (pages[pages.length - 1].length === pageSize && next < MAX_PAGES) {
+      const r = await page(next * pageSize, (next + 1) * pageSize - 1);
+      if (r.error) return { data: null, error: r.error };
+      pages.push(r.data ?? []);
+      next += 1;
+    }
+  }
+
+  const seen = new Set<string>();
+  const all: T[] = [];
+  for (const rows of pages) {
+    for (const row of rows) {
+      const k = key(row);
+      if (!seen.has(k)) {
+        seen.add(k);
+        all.push(row);
+      }
+    }
+  }
+  return { data: all, error: null };
+}
+
 export async function pullFromSupabase(
   deps: SyncDeps,
   params: {
@@ -479,6 +542,7 @@ export async function pullFromSupabase(
   // transactional, so a failed table keeps its previous cache. The first
   // error is rethrown at the end so triggerSync still surfaces it as syncError.
   let firstError: unknown = null;
+  const byId = (row: { id: string }): string => row.id;
   const pullTable = async (label: string, run: () => Promise<void>): Promise<void> => {
     try {
       await run();
@@ -491,9 +555,11 @@ export async function pullFromSupabase(
   // Equipment items. Teams off → the whole org is one flat pool; teams on →
   // scope to the active team.
   await pullTable('equipment_items', async () => {
-    let itemsQuery = supabase.from('equipment_items').select('*').eq('org_id', orgId);
-    if (teamsEnabled && teamId) itemsQuery = itemsQuery.eq('team_id', teamId);
-    const { data: items, error: itemsErr } = await itemsQuery;
+    const { data: items, error: itemsErr } = await fetchAllRows<EquipmentItem>((from, to) => {
+      let q = supabase.from('equipment_items').select('*', { count: 'exact' }).eq('org_id', orgId);
+      if (teamsEnabled && teamId) q = q.eq('team_id', teamId);
+      return q.order('id').range(from, to);
+    }, byId);
     if (itemsErr) throw itemsErr;
     if (items && !cancelled()) {
       if (teamsEnabled && teamId) {
@@ -508,19 +574,22 @@ export async function pullFromSupabase(
   // deactivated locations, and read paths filter on is_active themselves.
   // Filtering here made every sync erase inactive rows from SQLite.
   await pullTable('locations', async () => {
-    const { data: locs, error: locsErr } = await supabase
-      .from('locations')
-      .select('*')
-      .eq('org_id', orgId);
+    const { data: locs, error: locsErr } = await fetchAllRows<Location>(
+      (from, to) =>
+        supabase.from('locations').select('*', { count: 'exact' }).eq('org_id', orgId).order('id').range(from, to),
+      byId
+    );
     if (locsErr) throw locsErr;
     if (locs && !cancelled()) db.replaceLocationsForOrg(orgId, locs as Location[], pending.locations);
   });
 
   // Requests — admins see all, crew see their own
   await pullTable('equipment_requests', async () => {
-    let reqQuery = supabase.from('equipment_requests').select('*').eq('org_id', orgId);
-    if (!isAdmin) reqQuery = reqQuery.eq('requested_by', userId);
-    const { data: reqs, error: reqsErr } = await reqQuery;
+    const { data: reqs, error: reqsErr } = await fetchAllRows<EquipmentRequest>((from, to) => {
+      let q = supabase.from('equipment_requests').select('*', { count: 'exact' }).eq('org_id', orgId);
+      if (!isAdmin) q = q.eq('requested_by', userId);
+      return q.order('id').range(from, to);
+    }, byId);
     if (reqsErr) throw reqsErr;
     if (reqs && !cancelled()) db.replaceRequestsForOrg(orgId, reqs as EquipmentRequest[], pending.equipment_requests);
   });
@@ -532,10 +601,16 @@ export async function pullFromSupabase(
   // must not turn every sync into an error.
   if (!pending.checksResetQueued) {
     await pullTable('equipment_checks', async () => {
-      const { data: checks, error: checksErr } = await supabase
-        .from('equipment_checks')
-        .select('*')
-        .eq('org_id', orgId);
+      const { data: checks, error: checksErr } = await fetchAllRows<ItemCheck>(
+        (from, to) =>
+          supabase
+            .from('equipment_checks')
+            .select('*', { count: 'exact' })
+            .eq('org_id', orgId)
+            .order('item_id')
+            .range(from, to),
+        (c) => c.item_id
+      );
       if (checksErr) {
         const code = (checksErr as { code?: string }).code;
         if (code === 'PGRST205' || code === '42P01') return;

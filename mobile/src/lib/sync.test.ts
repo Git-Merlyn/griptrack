@@ -54,6 +54,8 @@ function fakeSupabase(
       update: (p: unknown) => ((call.op = 'update'), (call.payload = p), b),
       delete: () => ((call.op = 'delete'), b),
       eq: (col: string, val: unknown) => (call.filters.push([col, val]), b),
+      order: () => b,
+      range: () => b,
       single: () => ((call.single = true), b),
       maybeSingle: () => ((call.single = true), b),
       then: (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
