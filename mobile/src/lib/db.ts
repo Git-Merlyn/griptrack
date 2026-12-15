@@ -1,14 +1,14 @@
 /**
  * Local SQLite database — the offline source of truth for all reads.
  *
- * Tables mirror the Supabase schema for equipment_items, locations, and
- * equipment_requests. A sync_queue table holds pending mutations that will be
+ * Tables mirror the Supabase schema for equipment_items, locations,
+ * equipment_requests and equipment_checks. A sync_queue table holds pending mutations that will be
  * replayed to Supabase when connectivity is restored.
  */
 
 import * as Crypto from 'expo-crypto';
 import * as SQLite from 'expo-sqlite';
-import { EquipmentItem, Location } from './types';
+import { EquipmentItem, ItemCheck, Location } from './types';
 import type { EquipmentRequest } from '../hooks/useRequests';
 
 export const db = SQLite.openDatabaseSync('griptrack.db');
@@ -122,6 +122,17 @@ const CREATE_SYNC_META = `
     value TEXT
   )`;
 
+// Inventory check marks (server table equipment_checks): one row per item
+// someone has ticked as reviewed. A separate table, so ticking never touches
+// the equipment_items row.
+const CREATE_EQUIPMENT_CHECKS = `
+  CREATE TABLE IF NOT EXISTS equipment_checks (
+    item_id    TEXT PRIMARY KEY,
+    org_id     TEXT NOT NULL,
+    checked_by TEXT,
+    checked_at TEXT
+  )`;
+
 type ColumnInfo = { name: string; notnull: number };
 
 function tableColumns(table: string): ColumnInfo[] {
@@ -187,6 +198,13 @@ const MIGRATIONS: Migration[] = [
       if (col && col.notnull === 1) {
         rebuildTable('equipment_requests', CREATE_EQUIPMENT_REQUESTS_V2, EQUIPMENT_REQUESTS_COLUMNS);
       }
+    },
+  },
+  {
+    version: 3,
+    name: 'equipment_checks (inventory check marks)',
+    up: () => {
+      db.execSync(CREATE_EQUIPMENT_CHECKS);
     },
   },
 ];
@@ -385,6 +403,52 @@ export function replaceLocationsForOrg(
   });
 }
 
+// ─── Inventory check marks ────────────────────────────────────────────────────
+
+export function getChecksByOrg(orgId: string): ItemCheck[] {
+  return db.getAllSync(`SELECT * FROM equipment_checks WHERE org_id = ?`, [orgId]) as ItemCheck[];
+}
+
+export function upsertCheck(check: ItemCheck): void {
+  db.runSync(
+    `INSERT OR REPLACE INTO equipment_checks (item_id, org_id, checked_by, checked_at)
+     VALUES (?, ?, ?, ?)`,
+    [check.item_id, check.org_id, check.checked_by ?? null, check.checked_at ?? null]
+  );
+}
+
+export function deleteCheckLocal(itemId: string): void {
+  db.runSync('DELETE FROM equipment_checks WHERE item_id = ?', [itemId]);
+}
+
+/** Start a new check: clear the marks on these items (the scope on screen). */
+export function deleteChecksLocal(itemIds: readonly string[]): void {
+  db.runSync(
+    `DELETE FROM equipment_checks WHERE item_id IN (SELECT value FROM json_each(?))`,
+    [JSON.stringify(itemIds)]
+  );
+}
+
+// `keepItemIds`: items with a tick/untick still queued keep their local state,
+// present or absent (see the replace* note above).
+export function replaceChecksForOrg(
+  orgId: string,
+  checks: ItemCheck[],
+  keepItemIds: readonly string[] = []
+): void {
+  db.withTransactionSync(() => {
+    db.runSync(
+      `DELETE FROM equipment_checks WHERE org_id = ?
+         AND item_id NOT IN (SELECT value FROM json_each(?))`,
+      [orgId, JSON.stringify(keepItemIds)]
+    );
+    const keep = new Set(keepItemIds);
+    for (const check of checks) {
+      if (!keep.has(check.item_id)) upsertCheck(check);
+    }
+  });
+}
+
 // ─── Requests ─────────────────────────────────────────────────────────────────
 
 export function upsertRequest(req: EquipmentRequest): void {
@@ -488,7 +552,7 @@ export function setSyncMeta(key: string, value: string): void {
 // user's queue must never be drained — it is wiped instead.
 
 const OWNER_KEY = 'owner_user_id';
-const CACHE_TABLES = ['equipment_items', 'locations', 'equipment_requests'] as const;
+const CACHE_TABLES = ['equipment_items', 'locations', 'equipment_requests', 'equipment_checks'] as const;
 
 function deleteCachedRows(): void {
   for (const table of CACHE_TABLES) db.runSync(`DELETE FROM ${table}`);

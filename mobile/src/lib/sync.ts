@@ -29,7 +29,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { deleteById } from './deleteById';
 import { canReviewRequests } from './types';
-import type { EquipmentItem, Location, Role } from './types';
+import type { EquipmentItem, ItemCheck, Location, Role } from './types';
 import type { SyncQueueEntry } from './db';
 import type { EquipmentRequest } from '../hooks/useRequests';
 
@@ -47,6 +47,7 @@ export interface SyncDb {
   replaceEquipmentForOrg(orgId: string, items: EquipmentItem[], keepIds?: readonly string[]): void;
   replaceLocationsForOrg(orgId: string, locs: Location[], keepIds?: readonly string[]): void;
   replaceRequestsForOrg(orgId: string, reqs: EquipmentRequest[], keepIds?: readonly string[]): void;
+  replaceChecksForOrg(orgId: string, checks: ItemCheck[], keepItemIds?: readonly string[]): void;
 }
 
 export interface SyncDeps {
@@ -391,6 +392,10 @@ export interface PendingRowIds {
   equipment_items: string[];
   locations: string[];
   equipment_requests: string[];
+  /** Item ids with a queued tick/untick (set_equipment_checked). */
+  equipment_checks: string[];
+  /** A "start a new check" is queued: the server still has the old marks. */
+  checksResetQueued: boolean;
 }
 
 /**
@@ -402,8 +407,15 @@ export interface PendingRowIds {
  * until the move drains.
  */
 export function pendingRowIds(entries: SyncQueueEntry[]): PendingRowIds {
-  const out: PendingRowIds = { equipment_items: [], locations: [], equipment_requests: [] };
-  const add = (table: keyof PendingRowIds, id: unknown) => {
+  const out: PendingRowIds = {
+    equipment_items: [],
+    locations: [],
+    equipment_requests: [],
+    equipment_checks: [],
+    checksResetQueued: false,
+  };
+  type IdList = 'equipment_items' | 'locations' | 'equipment_requests' | 'equipment_checks';
+  const add = (table: IdList, id: unknown) => {
     if (typeof id === 'string' && id && !out[table].includes(id)) out[table].push(id);
   };
   for (const e of entries) {
@@ -418,6 +430,10 @@ export function pendingRowIds(entries: SyncQueueEntry[]): PendingRowIds {
       if (e.table_name === 'move_equipment') {
         add('equipment_items', payload.p_source);
         add('equipment_items', payload.p_new_id);
+      } else if (e.table_name === 'set_equipment_checked') {
+        add('equipment_checks', payload.p_item);
+      } else if (e.table_name === 'reset_equipment_checks') {
+        out.checksResetQueued = true;
       }
       continue;
     }
@@ -499,6 +515,26 @@ export async function pullFromSupabase(
     if (reqsErr) throw reqsErr;
     if (reqs) db.replaceRequestsForOrg(orgId, reqs as EquipmentRequest[], pending.equipment_requests);
   });
+
+  // Inventory check marks. RLS returns only marks on items this user can
+  // read. Skipped while a "start a new check" is still queued (the server
+  // would hand the old marks back), and when the server has no such table yet
+  // (app update published before the migration): marks are optional, so that
+  // must not turn every sync into an error.
+  if (!pending.checksResetQueued) {
+    await pullTable('equipment_checks', async () => {
+      const { data: checks, error: checksErr } = await supabase
+        .from('equipment_checks')
+        .select('*')
+        .eq('org_id', orgId);
+      if (checksErr) {
+        const code = (checksErr as { code?: string }).code;
+        if (code === 'PGRST205' || code === '42P01') return;
+        throw checksErr;
+      }
+      if (checks) db.replaceChecksForOrg(orgId, checks as ItemCheck[], pending.equipment_checks);
+    });
+  }
 
   if (firstError !== null) throw firstError;
 }

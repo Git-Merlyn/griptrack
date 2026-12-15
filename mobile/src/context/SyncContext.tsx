@@ -34,6 +34,9 @@ import {
   replaceEquipmentForOrg,
   replaceLocationsForOrg,
   replaceRequestsForOrg,
+  replaceChecksForOrg,
+  upsertCheck,
+  deleteCheckLocal,
   setSyncMeta,
   getSyncMeta,
   claimLocalDataFor,
@@ -43,7 +46,7 @@ import {
   deleteEquipmentItemLocal,
 } from '../lib/db';
 import { drainNoticeText, drainQueue, pullFromSupabase, type SyncDeps } from '../lib/sync';
-import { EquipmentItem } from '../lib/types';
+import { EquipmentItem, ItemCheck } from '../lib/types';
 import { useAuthContext } from './AuthContext';
 import { useTeamContext } from './TeamContext';
 import { useOrgContext } from './OrgContext';
@@ -64,6 +67,7 @@ const SYNC_DEPS: SyncDeps = {
     replaceEquipmentForOrg,
     replaceLocationsForOrg,
     replaceRequestsForOrg,
+    replaceChecksForOrg,
   },
 };
 
@@ -324,6 +328,36 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
           const id = (payload.old as { id?: string } | null)?.id;
           if (!id) return;
           deleteEquipmentItemLocal(String(id));
+          bumpLocalVersion();
+        }
+      )
+      // Inventory check marks from other devices. RLS limits INSERT/UPDATE to
+      // marks on items this user can read; DELETE carries only item_id (see
+      // the note above), and deleting a mark we don't hold is a no-op. A
+      // "start a new check" elsewhere arrives as one DELETE per mark.
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'equipment_checks', filter: `org_id=eq.${orgId}` },
+        (payload) => {
+          upsertCheck(payload.new as ItemCheck);
+          bumpLocalVersion();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'equipment_checks', filter: `org_id=eq.${orgId}` },
+        (payload) => {
+          upsertCheck(payload.new as ItemCheck);
+          bumpLocalVersion();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'equipment_checks' },
+        (payload) => {
+          const itemId = (payload.old as { item_id?: string } | null)?.item_id;
+          if (!itemId) return;
+          deleteCheckLocal(String(itemId));
           bumpLocalVersion();
         }
       )

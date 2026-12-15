@@ -18,7 +18,8 @@ function fakeSupabase(results: Record<string, Result>): SupabaseClient {
       select: () => b,
       eq: () => b,
       then: (resolve: (r: Result) => unknown, reject?: (e: unknown) => unknown) =>
-        Promise.resolve(results[table]).then(resolve, reject),
+        // Tables a test doesn't mention come back empty.
+        Promise.resolve(results[table] ?? { data: [], error: null }).then(resolve, reject),
     };
     return b;
   };
@@ -34,6 +35,7 @@ function fakeDb(): jest.Mocked<SyncDb> {
     replaceEquipmentForOrg: jest.fn(),
     replaceLocationsForOrg: jest.fn(),
     replaceRequestsForOrg: jest.fn(),
+    replaceChecksForOrg: jest.fn(),
   } as unknown as jest.Mocked<SyncDb>;
 }
 
@@ -91,4 +93,57 @@ it('resolves when every table succeeds', async () => {
   });
   await expect(pullFromSupabase({ supabase, db }, params)).resolves.toBeUndefined();
   expect(db.replaceRequestsForOrg).toHaveBeenCalledTimes(1);
+});
+
+// ─── Inventory check marks ────────────────────────────────────────────────────
+
+const rpcEntry = (table_name: string, payload: unknown) => ({
+  id: `q-${table_name}`,
+  table_name,
+  operation: 'rpc' as const,
+  payload: JSON.stringify(payload),
+  created_at: '2026-12-15T00:00:00Z',
+  retries: 0,
+});
+
+it('pulls check marks, keeping items with a queued tick as they are locally', async () => {
+  const db = fakeDb();
+  db.getSyncQueue.mockReturnValue([rpcEntry('set_equipment_checked', { p_item: 'i2', p_checked: false })]);
+  const marks = [{ item_id: 'i1', org_id: 'org1', checked_by: 'u2', checked_at: 't' }];
+  const supabase = fakeSupabase({ equipment_checks: { data: marks, error: null } });
+
+  await pullFromSupabase({ supabase, db }, params);
+
+  expect(db.replaceChecksForOrg).toHaveBeenCalledWith('org1', marks, ['i2']);
+});
+
+it('leaves local marks alone while a "start a new check" is still queued', async () => {
+  const db = fakeDb();
+  db.getSyncQueue.mockReturnValue([rpcEntry('reset_equipment_checks', { p_org: 'org1', p_team: null })]);
+  const supabase = fakeSupabase({});
+
+  await pullFromSupabase({ supabase, db }, params);
+
+  expect(db.replaceChecksForOrg).not.toHaveBeenCalled();
+  expect(supabase.from).not.toHaveBeenCalledWith('equipment_checks');
+});
+
+it('does not fail the sync when the server has no equipment_checks table yet', async () => {
+  const db = fakeDb();
+  const supabase = fakeSupabase({
+    equipment_checks: { data: null, error: { code: 'PGRST205', message: 'Could not find the table' } },
+  });
+
+  await expect(pullFromSupabase({ supabase, db }, params)).resolves.toBeUndefined();
+  expect(db.replaceChecksForOrg).not.toHaveBeenCalled();
+  expect(db.replaceLocationsForOrg).toHaveBeenCalled();
+});
+
+it('still reports any other check-marks error', async () => {
+  const db = fakeDb();
+  const supabase = fakeSupabase({
+    equipment_checks: { data: null, error: { code: '42501', message: 'denied' } },
+  });
+
+  await expect(pullFromSupabase({ supabase, db }, params)).rejects.toMatchObject({ message: 'denied' });
 });
