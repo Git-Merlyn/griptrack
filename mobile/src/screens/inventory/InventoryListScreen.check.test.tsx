@@ -79,9 +79,10 @@ it('shows no tick buttons until check mode is on, and remembers the mode', async
     fireEvent.press(screen.getByLabelText('Inventory check. Turn on'));
   });
 
+  // Ticked items drop off the list by default; the count still includes them.
   expect(screen.getByText('1 of 3 checked')).toBeTruthy();
-  expect(screen.getAllByRole('checkbox')).toHaveLength(3);
-  expect(screen.getByLabelText('Tarps, checked')).toBeTruthy();
+  expect(screen.getAllByRole('checkbox')).toHaveLength(2);
+  expect(screen.queryByLabelText('Tarps, checked')).toBeNull();
   expect(mockMeta.check_mode).toBe('1');
 });
 
@@ -95,23 +96,29 @@ it('ticks and unticks an item', async () => {
   });
   expect(mockSetChecked).toHaveBeenLastCalledWith(items[1], true);
 
+  // Turn "Left to check" off to see, and undo, what is already ticked.
+  await act(async () => {
+    fireEvent.press(screen.getByText('Left to check'));
+  });
+
   await act(async () => {
     fireEvent.press(screen.getByLabelText('Tarps, checked'));
   });
   expect(mockSetChecked).toHaveBeenLastCalledWith(items[0], false);
 });
 
-it('"Left to check" hides the items already ticked', async () => {
+it('turning "Left to check" off shows the ticked items again', async () => {
   mockMeta.check_mode = '1';
   mockChecks = new Map([['a', mark('a')]]);
   await renderScreen();
+  expect(screen.getAllByRole('checkbox')).toHaveLength(2);
 
   await act(async () => {
     fireEvent.press(screen.getByText('Left to check'));
   });
 
-  expect(screen.queryByLabelText('Tarps, checked')).toBeNull();
-  expect(screen.getAllByRole('checkbox')).toHaveLength(2);
+  expect(screen.getByLabelText('Tarps, checked')).toBeTruthy();
+  expect(screen.getAllByRole('checkbox')).toHaveLength(3);
   expect(screen.getByText('1 of 3 checked')).toBeTruthy();
 });
 
@@ -140,6 +147,6 @@ it('crew can tick but cannot start a new check', async () => {
   mockChecks = new Map([['a', mark('a')]]);
   await renderScreen();
 
-  expect(screen.getAllByRole('checkbox')).toHaveLength(3);
+  expect(screen.getAllByRole('checkbox')).toHaveLength(2);
   expect(screen.queryByText('Start new check')).toBeNull();
 });

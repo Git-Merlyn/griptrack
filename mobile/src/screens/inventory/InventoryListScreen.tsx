@@ -63,7 +63,8 @@ export default function InventoryListScreen({ navigation }: Props) {
   // shared with the team; the mode and the "left to check" filter are local.
   const { checks, setChecked, startNewCheck } = useItemChecks();
   const [checkMode, setCheckMode] = useState(readCheckMode);
-  const [showUnchecked, setShowUnchecked] = useState(false);
+  // On by default: testers want a ticked item to drop off the list while checking.
+  const [showUnchecked, setShowUnchecked] = useState(true);
   const [resetting, setResetting] = useState(false);
   const checkedCount = useMemo(() => countChecked(equipment, checks), [equipment, checks]);
 
@@ -76,7 +77,7 @@ export default function InventoryListScreen({ navigation }: Props) {
       }
       return !on;
     });
-    setShowUnchecked(false);
+    setShowUnchecked(true);
   }, []);
 
   const handleToggleChecked = useCallback(
@@ -101,7 +102,7 @@ export default function InventoryListScreen({ navigation }: Props) {
             setResetting(true);
             try {
               await startNewCheck(equipment);
-              setShowUnchecked(false);
+              setShowUnchecked(true);
             } catch (e: any) {
               Alert.alert('Not cleared', e?.message ?? 'Could not start a new check.');
             } finally {
@@ -389,7 +390,7 @@ export default function InventoryListScreen({ navigation }: Props) {
           </View>
           <View className="flex-row items-center justify-between mt-2.5">
             <Text className="text-text text-xs flex-1 mr-3">
-              Tap the circle on an item once you have reviewed it.
+              Tap the circle on an item once you have reviewed it.{showUnchecked ? ' It drops off this list.' : ''}
             </Text>
             <TouchableOpacity
               onPress={() => setShowUnchecked((v) => !v)}

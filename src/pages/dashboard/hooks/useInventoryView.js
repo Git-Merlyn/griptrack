@@ -1,3 +1,4 @@
+import { matchesSearch } from "@/lib/searchMatch";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import useDebounce from "@/hooks/useDebounce";
 
@@ -75,7 +76,7 @@ export default function useInventoryView({
     const q = String(debouncedSearch || "").trim().toLowerCase();
 
     return visibleEquipment.filter((e) => {
-      if (q && !String(e?.name || "").toLowerCase().includes(q)) return false;
+      if (q && !matchesSearch(q, e?.name)) return false;
       if (filterLocation && e?.location !== filterLocation)       return false;
       if (filterStatus   && e?.status   !== filterStatus)         return false;
       if (filterCategory && e?.category !== filterCategory)       return false;
