@@ -145,7 +145,7 @@ const LocationsPage = () => {
     setRenameError("");
 
     // Update the location record. An RLS-refused UPDATE returns 2xx with zero
-    // rows, so ask for the row back before cascading the name to equipment.
+    // rows, so ask for the row back to know the rename really happened.
     const { data: renamed, error } = await supabase
       .from("locations")
       .update({ name })
@@ -158,12 +158,8 @@ const LocationsPage = () => {
       return;
     }
 
-    // Cascade: update all equipment items using the old location name
-    await supabase
-      .from("equipment_items")
-      .update({ location: name })
-      .eq("org_id", orgId)
-      .eq("location", loc.name);
+    // The items stored here are renamed by the database (trigger
+    // cascade_location_rename), across every team in the org.
 
     await loadLocations();
     setRenamingId(null);
