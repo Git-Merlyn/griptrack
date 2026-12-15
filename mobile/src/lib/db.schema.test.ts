@@ -216,6 +216,28 @@ d('initDB — schema versioning', () => {
     expect(m.getChecksByOrg('org2')).toEqual([]);
   });
 
+  it('renaming a location renames it on that org\'s items, and only those (9.11)', () => {
+    const m = loadDb();
+    m.initDB();
+    const loc = (id: string, org_id: string, name: string) => ({ id, org_id, name, description: null, is_active: true, created_at: 't' });
+    m.upsertLocation(loc('l1', 'org1', 'Truck 1') as any);
+    m.upsertLocation(loc('l2', 'org2', 'Truck 1') as any);
+    m.upsertEquipmentItem({ ...item(), id: 'a', location: 'Truck 1' } as any);
+    m.upsertEquipmentItem({ ...item(), id: 'b', location: 'Stage' } as any);
+    m.upsertEquipmentItem({ ...item(), id: 'c', org_id: 'org2', location: 'Truck 1' } as any);
+
+    m.renameLocationLocal('l1', 'Truck One');
+
+    expect(m.getLocationsByOrg('org1').map((l: any) => l.name)).toEqual(['Truck One']);
+    expect(m.getEquipmentById('a')?.location).toBe('Truck One');
+    expect(m.getEquipmentById('b')?.location).toBe('Stage');
+    expect(m.getEquipmentById('c')?.location).toBe('Truck 1');
+
+    // An unknown id changes nothing.
+    m.renameLocationLocal('nope', 'Elsewhere');
+    expect(m.getEquipmentById('a')?.location).toBe('Truck One');
+  });
+
   it('rolls a failing migration back and stays at the previous version', () => {
     const m = loadDb();
     m.db.execSync(SCHEMA_BUILD_5);
