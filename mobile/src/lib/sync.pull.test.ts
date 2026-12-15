@@ -147,3 +147,57 @@ it('still reports any other check-marks error', async () => {
 
   await expect(pullFromSupabase({ supabase, db }, params)).rejects.toMatchObject({ message: 'denied' });
 });
+
+describe('sign-out during a pull (9.12)', () => {
+  const data = {
+    equipment_items: { data: [{ id: 'i1' }], error: null },
+    locations: { data: [{ id: 'l1' }], error: null },
+    equipment_requests: { data: [{ id: 'r1' }], error: null },
+    equipment_checks: { data: [{ item_id: 'i1' }], error: null },
+  };
+
+  it('writes nothing once the user has changed, even though every response arrives', async () => {
+    const db = fakeDb();
+    await pullFromSupabase({ supabase: fakeSupabase(data), db }, { ...params, isCancelled: () => true });
+
+    expect(db.replaceEquipmentForOrg).not.toHaveBeenCalled();
+    expect(db.replaceLocationsForOrg).not.toHaveBeenCalled();
+    expect(db.replaceRequestsForOrg).not.toHaveBeenCalled();
+    expect(db.replaceChecksForOrg).not.toHaveBeenCalled();
+  });
+
+  it('stops at the table that was in flight when the user signed out', async () => {
+    const db = fakeDb();
+    // Sign-out lands while the locations request is waiting: items were
+    // already written (sign-out clears them), nothing after that is.
+    let signedOut = false;
+    db.replaceEquipmentForOrg.mockImplementation(() => {
+      signedOut = true;
+    });
+    await pullFromSupabase({ supabase: fakeSupabase(data), db }, { ...params, isCancelled: () => signedOut });
+
+    expect(db.replaceEquipmentForOrg).toHaveBeenCalledTimes(1);
+    expect(db.replaceLocationsForOrg).not.toHaveBeenCalled();
+    expect(db.replaceRequestsForOrg).not.toHaveBeenCalled();
+    expect(db.replaceChecksForOrg).not.toHaveBeenCalled();
+  });
+
+  it('team-scoped pulls are stopped too', async () => {
+    const db = fakeDb();
+    await pullFromSupabase(
+      { supabase: fakeSupabase(data), db },
+      { ...params, teamId: 't1', teamsEnabled: true, isCancelled: () => true }
+    );
+    expect(db.replaceEquipmentForTeam).not.toHaveBeenCalled();
+  });
+
+  it('a pull that is not cancelled writes every table as before', async () => {
+    const db = fakeDb();
+    await pullFromSupabase({ supabase: fakeSupabase(data), db }, { ...params, isCancelled: () => false });
+
+    expect(db.replaceEquipmentForOrg).toHaveBeenCalledTimes(1);
+    expect(db.replaceLocationsForOrg).toHaveBeenCalledTimes(1);
+    expect(db.replaceRequestsForOrg).toHaveBeenCalledTimes(1);
+    expect(db.replaceChecksForOrg).toHaveBeenCalledTimes(1);
+  });
+});
