@@ -114,7 +114,7 @@ d('initDB — schema versioning', () => {
     expect(m.getSchemaVersion()).toBe(0);
     m.initDB();
     expect(m.getSchemaVersion()).toBe(m.SCHEMA_VERSION);
-    expect(m.SCHEMA_VERSION).toBe(2);
+    expect(m.SCHEMA_VERSION).toBe(3);
     expect(notNull(m, 'equipment_requests', 'requested_by')).toBe(0);
     expect(notNull(m, 'equipment_items', 'team_id')).toBe(0);
     expect(m.getSyncQueueCount()).toBe(0);
@@ -125,7 +125,7 @@ d('initDB — schema versioning', () => {
     m.initDB();
     m.upsertRequest(request({ requested_by: null }) as any);
     m.initDB();
-    expect(m.getSchemaVersion()).toBe(2);
+    expect(m.getSchemaVersion()).toBe(3);
     expect(m.getRequestsForOrg('org1')).toHaveLength(1);
   });
 
@@ -139,7 +139,7 @@ d('initDB — schema versioning', () => {
 
     m.initDB();
 
-    expect(m.getSchemaVersion()).toBe(2);
+    expect(m.getSchemaVersion()).toBe(3);
     expect(notNull(m, 'equipment_requests', 'requested_by')).toBe(0);
     expect(m.getEquipmentByOrg('org1')).toEqual([item()]);
     expect(m.getRequestsForOrg('org1')).toEqual([request()]);
@@ -156,7 +156,7 @@ d('initDB — schema versioning', () => {
 
     m.initDB();
 
-    expect(m.getSchemaVersion()).toBe(2);
+    expect(m.getSchemaVersion()).toBe(3);
     expect(notNull(m, 'equipment_items', 'team_id')).toBe(0);
     const rows = m.getEquipmentByTeam('org1', 't1');
     expect(rows).toHaveLength(1);
@@ -173,9 +173,47 @@ d('initDB — schema versioning', () => {
 
     m.initDB();
 
-    expect(m.getSchemaVersion()).toBe(2);
+    expect(m.getSchemaVersion()).toBe(3);
     expect(m.db.getFirstSync(`SELECT name FROM sqlite_master WHERE name = 'equipment_items_legacy'`)).toBeNull();
     expect(notNull(m, 'equipment_items', 'team_id')).toBe(0);
+  });
+
+  it('migration 3 adds the check-marks table to a version-2 database, keeping its data', () => {
+    const m = loadDb();
+    m.db.execSync(SCHEMA_BUILD_5);
+    m.db.execSync(`PRAGMA user_version = 2`);
+    m.upsertEquipmentItem(item() as any);
+
+    m.initDB();
+
+    expect(m.getSchemaVersion()).toBe(3);
+    expect(m.getEquipmentByOrg('org1')).toEqual([item()]);
+    expect(m.getChecksByOrg('org1')).toEqual([]);
+  });
+
+  it('check marks: set, clear, and replace keeping items with queued ticks', () => {
+    const m = loadDb();
+    m.initDB();
+    const mark = (item_id: string, org_id = 'org1') => ({ item_id, org_id, checked_by: 'u1', checked_at: 't1' });
+    m.upsertCheck(mark('i1'));
+    m.upsertCheck(mark('i2'));
+    m.upsertCheck(mark('i3'));
+    m.upsertCheck(mark('x1', 'org2'));
+    m.deleteCheckLocal('i3');
+    expect(m.getChecksByOrg('org1').map((c: any) => c.item_id).sort()).toEqual(['i1', 'i2']);
+
+    // Server says only i4 is checked. i2 has a queued tick, i5 a queued untick:
+    // both stay as they are locally. i1 follows the server and goes.
+    m.replaceChecksForOrg('org1', [mark('i4'), { ...mark('i5'), checked_by: 'u2' }], ['i2', 'i5']);
+    expect(m.getChecksByOrg('org1').map((c: any) => c.item_id).sort()).toEqual(['i2', 'i4']);
+    expect(m.getChecksByOrg('org2')).toHaveLength(1);
+
+    m.deleteChecksLocal(['i2', 'i4', 'nope']);
+    expect(m.getChecksByOrg('org1')).toEqual([]);
+    expect(m.getChecksByOrg('org2')).toHaveLength(1);
+
+    m.clearCachedData();
+    expect(m.getChecksByOrg('org2')).toEqual([]);
   });
 
   it('rolls a failing migration back and stays at the previous version', () => {
