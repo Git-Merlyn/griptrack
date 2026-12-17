@@ -13,13 +13,15 @@ jest.mock('../context/AuthContext', () => ({
   }),
 }));
 // Teams on but no active team: the old list lookup missed every row here.
-jest.mock('../context/TeamContext', () => ({ useTeamContext: () => ({ activeTeamId: null }) }));
+let mockTeam: string | null = null;
+jest.mock('../context/TeamContext', () => ({ useTeamContext: () => ({ activeTeamId: mockTeam }) }));
 jest.mock('../context/OrgContext', () => ({
   useOrgContext: () => ({ features: { teamsEnabled: true } }),
 }));
 const mockBump = jest.fn();
+let mockOnline = false;
 jest.mock('../context/SyncContext', () => ({
-  useSyncContext: () => ({ isOnline: false, bumpLocalVersion: mockBump }),
+  useSyncContext: () => ({ isOnline: mockOnline, bumpLocalVersion: mockBump }),
 }));
 
 import { renderHook } from '@testing-library/react-native';
@@ -52,7 +54,11 @@ const row: EquipmentItem = {
 
 const queued = (n = 0) => JSON.parse(mockEnqueue.mock.calls[n][0].payload);
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockOnline = false;
+  mockTeam = null;
+});
 
 describe('updateItem offline (L37)', () => {
   it('snapshots the local row found by id, even with teams on and no active team', async () => {
@@ -101,3 +107,90 @@ describe('reportDamage offline (M18)', () => {
     expect(queued(0).snapshot_updated_at).toBe('2026-10-05T00:00:00.000Z');
   });
 });
+
+// ─── Phone online, server unreachable (the 2026-12-16 outage) ───────────────
+//
+// NetInfo said "online" for the whole outage, so every change went straight
+// to the server and failed. Ticks were queued; deletes, edits and adds threw.
+
+describe('online but the server cannot be reached', () => {
+  const { supabase } = jest.requireMock('../lib/supabase') as { supabase: { from: jest.Mock } };
+  const { deleteEquipmentItemLocal } = jest.requireMock('../lib/db') as { deleteEquipmentItemLocal: jest.Mock };
+
+  const UNREACHABLE = { error: { code: '', message: 'TypeError: Network request failed' }, data: null, status: 0 };
+  const PAUSED = { error: { message: 'project paused' }, data: null, status: 540 };
+  const REFUSED = { error: { code: '42501', message: 'permission denied' }, data: null, status: 403 };
+
+  /** A supabase.from() whose every request settles with `answer`. */
+  function serverAnswers(answer: unknown) {
+    const chain: any = {};
+    for (const m of ['insert', 'update', 'delete', 'select', 'eq']) chain[m] = jest.fn(() => chain);
+    chain.single = jest.fn(() => Promise.resolve(answer));
+    chain.maybeSingle = jest.fn(() => Promise.resolve(answer));
+    chain.then = (ok: any, bad: any) => Promise.resolve(answer).then(ok, bad);
+    supabase.from.mockReturnValue(chain);
+  }
+
+  const fields = {
+    name: 'Sandbag', category: 'Grip', source: 'House', location: 'Truck 1',
+    quantity: 4, reserve_min: 0, status: 'Available', start_date: null, end_date: null,
+  };
+
+  beforeEach(() => {
+    mockOnline = true;
+    mockGetById.mockReturnValue(row);
+  });
+
+  it.each([['no answer', UNREACHABLE], ['project paused', PAUSED]])(
+    'deleteItem removes the item on the phone and queues the delete (%s)',
+    async (_label, answer) => {
+      serverAnswers(answer);
+      const { result } = await renderHook(() => useEquipmentMutations());
+      await expect(result.current.deleteItem('i1')).resolves.toBeUndefined();
+      expect(deleteEquipmentItemLocal).toHaveBeenCalledWith('i1');
+      expect(mockEnqueue).toHaveBeenCalledTimes(1);
+      expect(mockEnqueue.mock.calls[0][0]).toMatchObject({ operation: 'delete' });
+      expect(queued()).toEqual({ id: 'i1' });
+    },
+  );
+
+  it('updateItem saves on the phone and queues the edit with the conflict snapshot', async () => {
+    serverAnswers(UNREACHABLE);
+    const { result } = await renderHook(() => useEquipmentMutations());
+    const updated = await result.current.updateItem('i1', { quantity: 9 });
+    expect(updated.quantity).toBe(9);
+    expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: 'i1', quantity: 9 }));
+    expect(mockEnqueue.mock.calls[0][0]).toMatchObject({ operation: 'update' });
+    expect(queued()).toMatchObject({ id: 'i1', snapshot_updated_at: row.updated_at, patch: { quantity: 9 } });
+  });
+
+  it('addItem keeps the new item on the phone and queues the insert once', async () => {
+    mockTeam = 'team';
+    serverAnswers(UNREACHABLE);
+    const { result } = await renderHook(() => useEquipmentMutations());
+    const added = await result.current.addItem(fields);
+    expect(added).toMatchObject({ id: 'generated-id', name: 'Sandbag', team_id: 'team', quantity: 4 });
+    expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: 'generated-id' }));
+    expect(mockEnqueue).toHaveBeenCalledTimes(1);
+    expect(mockEnqueue.mock.calls[0][0]).toMatchObject({ operation: 'insert' });
+    expect(queued()).toMatchObject({ id: 'generated-id', name: 'Sandbag' });
+  });
+
+  it('reportDamage marks the item on the phone and queues the edit and the damage note', async () => {
+    serverAnswers(UNREACHABLE);
+    const { result } = await renderHook(() => useEquipmentMutations());
+    const updated = await result.current.reportDamage(row, 'bent');
+    expect(updated.status).toBe('Damaged');
+    expect(mockEnqueue.mock.calls.map((c) => c[0].operation)).toEqual(['update', 'rpc']);
+  });
+
+  it('a change the server answered and refused still fails and is not queued', async () => {
+    serverAnswers(REFUSED);
+    const { result } = await renderHook(() => useEquipmentMutations());
+    await expect(result.current.updateItem('i1', { quantity: 9 })).rejects.toMatchObject({ code: '42501' });
+    await expect(result.current.deleteItem('i1')).rejects.toMatchObject({ code: '42501' });
+    expect(mockEnqueue).not.toHaveBeenCalled();
+    expect(deleteEquipmentItemLocal).not.toHaveBeenCalled();
+  });
+});
+

@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase';
 import { deleteById } from '../lib/deleteById';
 import { EquipmentItem, ParsedPDFItem } from '../lib/types';
 import { normalizeImportRow } from '../lib/importFile';
+import { isTransientSyncError } from '../lib/sync';
 import { useAuthContext } from '../context/AuthContext';
 import { useTeamContext } from '../context/TeamContext';
 import { useOrgContext } from '../context/OrgContext';
@@ -58,6 +59,19 @@ async function logDamageEvent(params: {
   } else {
     enqueueOp({ table_name: 'log_damage_event', operation: 'rpc', payload: JSON.stringify(args) });
   }
+}
+
+// ─── Server unreachable ───────────────────────────────────────────────────────
+//
+// `isOnline` only says the phone has a connection. The server can still be
+// unreachable (an outage, a captive Wi-Fi page). A change that fails that way
+// is saved on the phone and queued, exactly as if the phone were offline;
+// a change the server answered and refused still fails.
+
+function cannotReachServer(error: unknown, status?: number): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { status?: number };
+  return isTransientSyncError({ ...(error as object), status: status ?? e.status });
 }
 
 // ─── Hook ─────────────────────────────────────────────────────────────────────
@@ -116,23 +130,24 @@ export function useEquipmentMutations(): UseMutationsReturn {
       upsertEquipmentItem(localItem);
 
       if (isOnline) {
-        const { data, error } = await supabase
+        const { data, error, status } = await supabase
           .from(EQUIPMENT_TABLE)
           .insert(localItem)
           .select('*')
           .single();
 
-        if (error) throw error;
-
-        // Overwrite local record with server's confirmed copy
-        upsertEquipmentItem(data as EquipmentItem);
-        bumpLocalVersion();
-        return data as EquipmentItem;
-      } else {
-        enqueueOp({ table_name: EQUIPMENT_TABLE, operation: 'insert', payload: JSON.stringify(localItem) });
-        bumpLocalVersion();
-        return localItem;
+        if (!error) {
+          // Overwrite local record with server's confirmed copy
+          upsertEquipmentItem(data as EquipmentItem);
+          bumpLocalVersion();
+          return data as EquipmentItem;
+        }
+        if (!cannotReachServer(error, status)) throw error;
       }
+
+      enqueueOp({ table_name: EQUIPMENT_TABLE, operation: 'insert', payload: JSON.stringify(localItem) });
+      bumpLocalVersion();
+      return localItem;
     },
     [profile, activeTeamId, teamsEnabled, userId, updatedBy, isOnline, bumpLocalVersion]
   );
@@ -158,40 +173,41 @@ export function useEquipmentMutations(): UseMutationsReturn {
       if (fields.end_date !== undefined) patch.end_date = fields.end_date || null;
 
       if (isOnline) {
-        const { data, error } = await supabase
+        const { data, error, status } = await supabase
           .from(EQUIPMENT_TABLE)
           .update(patch)
           .eq('id', id)
           .select('*')
           .single();
 
-        if (error) throw error;
-
-        upsertEquipmentItem(data as EquipmentItem);
-        bumpLocalVersion();
-        return data as EquipmentItem;
-      } else {
-        // The current local row supplies the snapshot_updated_at that drain
-        // uses for conflict detection. Without it the queued patch would
-        // blindly overwrite the server row, so refuse instead of enqueueing.
-        const existing = getEquipmentById(id);
-        if (!existing) throw new Error('Item not available offline');
-
-        const updated: EquipmentItem = { ...existing, ...(patch as Partial<EquipmentItem>) };
-        upsertEquipmentItem(updated);
-
-        enqueueOp({
-          table_name: EQUIPMENT_TABLE,
-          operation: 'update',
-          payload: JSON.stringify({
-            id,
-            snapshot_updated_at: existing.updated_at,
-            patch,
-          }),
-        });
-        bumpLocalVersion();
-        return updated;
+        if (!error) {
+          upsertEquipmentItem(data as EquipmentItem);
+          bumpLocalVersion();
+          return data as EquipmentItem;
+        }
+        if (!cannotReachServer(error, status)) throw error;
       }
+
+      // The current local row supplies the snapshot_updated_at that drain
+      // uses for conflict detection. Without it the queued patch would
+      // blindly overwrite the server row, so refuse instead of enqueueing.
+      const existing = getEquipmentById(id);
+      if (!existing) throw new Error('Item not available offline');
+
+      const updated: EquipmentItem = { ...existing, ...(patch as Partial<EquipmentItem>) };
+      upsertEquipmentItem(updated);
+
+      enqueueOp({
+        table_name: EQUIPMENT_TABLE,
+        operation: 'update',
+        payload: JSON.stringify({
+          id,
+          snapshot_updated_at: existing.updated_at,
+          patch,
+        }),
+      });
+      bumpLocalVersion();
+      return updated;
     },
     [profile, userId, updatedBy, isOnline, bumpLocalVersion]
   );
@@ -205,16 +221,25 @@ export function useEquipmentMutations(): UseMutationsReturn {
       if (isOnline) {
         // Server first: an RLS-refused DELETE returns 2xx with zero rows, and
         // the local row must survive that (it used to vanish until next pull).
-        const outcome = await deleteById(EQUIPMENT_TABLE, id);
-        if (outcome === 'denied') {
-          throw new Error("You don't have permission to delete this item.");
+        let reached = true;
+        try {
+          const outcome = await deleteById(EQUIPMENT_TABLE, id);
+          if (outcome === 'denied') {
+            throw new Error("You don't have permission to delete this item.");
+          }
+        } catch (e) {
+          if (!cannotReachServer(e)) throw e;
+          reached = false;
         }
-        deleteEquipmentItemLocal(id);
-      } else {
-        deleteEquipmentItemLocal(id);
-        enqueueOp({ table_name: EQUIPMENT_TABLE, operation: 'delete', payload: JSON.stringify({ id }) });
+        if (reached) {
+          deleteEquipmentItemLocal(id);
+          bumpLocalVersion();
+          return;
+        }
       }
 
+      deleteEquipmentItemLocal(id);
+      enqueueOp({ table_name: EQUIPMENT_TABLE, operation: 'delete', payload: JSON.stringify({ id }) });
       bumpLocalVersion();
     },
     [profile, userId, updatedBy, isOnline, bumpLocalVersion]
@@ -280,33 +305,34 @@ export function useEquipmentMutations(): UseMutationsReturn {
       upsertEquipmentItem(updated);
 
       if (isOnline) {
-        const { data, error } = await supabase
+        const { data, error, status } = await supabase
           .from(EQUIPMENT_TABLE)
           .update(patch)
           .eq('id', item.id)
           .select('*')
           .single();
 
-        if (error) throw error;
-
-        upsertEquipmentItem(data as EquipmentItem);
-        await logDamageEvent({ equipmentId: item.id, notes: notes.trim() || undefined, at: now, isOnline: true });
-        bumpLocalVersion();
-        return data as EquipmentItem;
-      } else {
-        enqueueOp({
-          table_name: EQUIPMENT_TABLE,
-          operation: 'update',
-          payload: JSON.stringify({
-            id: item.id,
-            snapshot_updated_at: current.updated_at,
-            patch,
-          }),
-        });
-        await logDamageEvent({ equipmentId: item.id, notes: notes.trim() || undefined, at: now, isOnline: false });
-        bumpLocalVersion();
-        return updated;
+        if (!error) {
+          upsertEquipmentItem(data as EquipmentItem);
+          await logDamageEvent({ equipmentId: item.id, notes: notes.trim() || undefined, at: now, isOnline: true });
+          bumpLocalVersion();
+          return data as EquipmentItem;
+        }
+        if (!cannotReachServer(error, status)) throw error;
       }
+
+      enqueueOp({
+        table_name: EQUIPMENT_TABLE,
+        operation: 'update',
+        payload: JSON.stringify({
+          id: item.id,
+          snapshot_updated_at: current.updated_at,
+          patch,
+        }),
+      });
+      await logDamageEvent({ equipmentId: item.id, notes: notes.trim() || undefined, at: now, isOnline: false });
+      bumpLocalVersion();
+      return updated;
     },
     [profile, userId, updatedBy, isOnline, bumpLocalVersion]
   );

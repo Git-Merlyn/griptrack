@@ -1,5 +1,6 @@
 import { supabase } from '../lib/supabase';
 import { deleteById } from '../lib/deleteById';
+import { isTransientSyncError } from '../lib/sync';
 import { useAuthContext } from '../context/AuthContext';
 import { useSyncContext } from '../context/SyncContext';
 import {
@@ -19,6 +20,14 @@ const LOCATIONS_TABLE = 'locations';
  * when offline, write SQLite immediately and queue the op for drain.
  * drainQueue's generic insert/update/delete handling replays these.
  */
+// The phone can be "online" while the server is unreachable (an outage). A
+// change that fails that way is queued like an offline one; a change the
+// server answered and refused still fails.
+function cannotReachServer(error: unknown, status?: number): boolean {
+  if (!error || typeof error !== 'object') return false;
+  return isTransientSyncError({ ...(error as object), status: status ?? (error as { status?: number }).status });
+}
+
 export function useLocationMutations() {
   const { profile } = useAuthContext();
   const { isOnline, bumpLocalVersion } = useSyncContext();
@@ -33,14 +42,14 @@ export function useLocationMutations() {
       is_active: true,
     };
 
+    let saved = false;
     if (isOnline) {
-      const { error } = await supabase.from(LOCATIONS_TABLE).insert(newLoc);
-      if (error) throw new Error(error.message);
-      upsertLocation(newLoc);
-    } else {
-      upsertLocation(newLoc);
-      enqueue('insert', newLoc);
+      const { error, status } = await supabase.from(LOCATIONS_TABLE).insert(newLoc);
+      if (error && !cannotReachServer(error, status)) throw new Error(error.message);
+      saved = !error;
     }
+    upsertLocation(newLoc);
+    if (!saved) enqueue('insert', newLoc);
 
     bumpLocalVersion();
   }
@@ -48,33 +57,33 @@ export function useLocationMutations() {
   async function renameLocation(id: string, name: string): Promise<void> {
     const trimmed = name.trim();
 
+    let saved = false;
     if (isOnline) {
-      const { error } = await supabase
+      const { error, status } = await supabase
         .from(LOCATIONS_TABLE)
         .update({ name: trimmed })
         .eq('id', id);
-      if (error) throw new Error(error.message);
-      renameLocationLocal(id, trimmed);
-    } else {
-      renameLocationLocal(id, trimmed);
-      enqueue('update', { id, patch: { name: trimmed } });
+      if (error && !cannotReachServer(error, status)) throw new Error(error.message);
+      saved = !error;
     }
+    renameLocationLocal(id, trimmed);
+    if (!saved) enqueue('update', { id, patch: { name: trimmed } });
 
     bumpLocalVersion();
   }
 
   async function toggleLocation(id: string, isActive: boolean): Promise<void> {
+    let saved = false;
     if (isOnline) {
-      const { error } = await supabase
+      const { error, status } = await supabase
         .from(LOCATIONS_TABLE)
         .update({ is_active: isActive })
         .eq('id', id);
-      if (error) throw new Error(error.message);
-      setLocationActiveLocal(id, isActive);
-    } else {
-      setLocationActiveLocal(id, isActive);
-      enqueue('update', { id, patch: { is_active: isActive } });
+      if (error && !cannotReachServer(error, status)) throw new Error(error.message);
+      saved = !error;
     }
+    setLocationActiveLocal(id, isActive);
+    if (!saved) enqueue('update', { id, patch: { is_active: isActive } });
 
     bumpLocalVersion();
   }
@@ -83,15 +92,24 @@ export function useLocationMutations() {
     if (isOnline) {
       // An RLS-refused DELETE returns 2xx with zero rows (e.g. a department
       // head: locations delete is owner/admin only) — don't drop the local row.
-      const outcome = await deleteById(LOCATIONS_TABLE, id);
-      if (outcome === 'denied') {
-        throw new Error("You don't have permission to delete this location.");
+      let reached = true;
+      try {
+        const outcome = await deleteById(LOCATIONS_TABLE, id);
+        if (outcome === 'denied') {
+          throw new Error("You don't have permission to delete this location.");
+        }
+      } catch (e) {
+        if (!cannotReachServer(e)) throw e;
+        reached = false;
       }
-      deleteLocationLocal(id);
-    } else {
-      deleteLocationLocal(id);
-      enqueue('delete', { id });
+      if (reached) {
+        deleteLocationLocal(id);
+        bumpLocalVersion();
+        return;
+      }
     }
+    deleteLocationLocal(id);
+    enqueue('delete', { id });
 
     bumpLocalVersion();
   }

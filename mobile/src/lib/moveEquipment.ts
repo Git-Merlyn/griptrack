@@ -19,6 +19,7 @@
  */
 
 import { supabase } from './supabase';
+import { isTransientSyncError } from './sync';
 import { EquipmentItem } from './types';
 import {
   upsertEquipmentItem,
@@ -129,18 +130,32 @@ export async function moveEquipment({
 
   const qty = wholeRow ? currentQty : Math.min(moveQty as number, currentQty);
   const now = new Date().toISOString();
+  // One id for this move, sent with the direct call and with the queued copy:
+  // if the server did the move but the answer was lost, the replay is a no-op.
+  const opId = generateId();
+  const newId = generateId();
 
   try {
+    // The phone can be "online" while the server is unreachable (an outage).
+    // A move that fails that way is queued like an offline one.
+    let reached = false;
+    let data: unknown = null;
     if (isOnline) {
-      const { data, error } = await supabase.rpc(MOVE_RPC, {
+      const res = await supabase.rpc(MOVE_RPC, {
         p_source: sourceItem.id,
         p_qty: wholeRow ? null : qty,
         p_to_location: toLocation,
+        p_op_id: opId,
         p_updated_by: updatedBy,
         p_at: now,
+        p_new_id: newId,
       });
-      if (error) throw error;
+      if (res.error && !isTransientSyncError({ ...res.error, status: res.status })) throw res.error;
+      reached = !res.error;
+      data = res.data;
+    }
 
+    if (reached) {
       const res = data as MoveRpcResult;
       const upserted: EquipmentItem[] = [];
       const deletedIds: string[] = [];
@@ -166,7 +181,6 @@ export async function moveEquipment({
     // ── Offline: optimistic local write + one queued RPC ────────────────────
     const dest = findMergeDestination(allItems, sourceItem, toLocation);
     const movingAll = qty >= currentQty;
-    const newId = generateId();
     const upserted: EquipmentItem[] = [];
     const deletedIds: string[] = [];
     const stamp = { updated_by: updatedBy, updated_at: now };
@@ -198,7 +212,7 @@ export async function moveEquipment({
         p_source: sourceItem.id,
         p_qty: wholeRow ? null : qty,
         p_to_location: toLocation,
-        p_op_id: generateId(),
+        p_op_id: opId,
         p_updated_by: updatedBy,
         p_at: now,
         p_new_id: newId,

@@ -146,7 +146,8 @@ function throwIfError(res: { error: unknown; status?: number }): void {
  *   `{ code: '', message: 'TypeError: Network request failed' }` with status 0.
  * - 401: expired/invalid JWT, or supabase-js fell back to the anon key because
  *   the token refresh failed offline. A later sync with a fresh token succeeds.
- * - 502/503/504/520 and PGRST000-003: gateway down / PostgREST can't reach the DB.
+ * - 502/503/504/520-524/530 and PGRST000-003: gateway down / PostgREST can't reach the DB.
+ * - 540: the hosting project is paused.
  *
  * Deliberately NOT transient: plain TypeError/SyntaxError thrown by our own
  * code (a malformed payload would otherwise stall the queue forever).
@@ -156,7 +157,8 @@ export function isTransientSyncError(e: unknown): boolean {
   const err = e as SyncOpError;
   if (err.status === 0 || err.code === '') return true;
   if (err.status === 401) return true;
-  if (err.status === 502 || err.status === 503 || err.status === 504 || err.status === 520) return true;
+  if (err.status === 502 || err.status === 503 || err.status === 504) return true;
+  if (typeof err.status === 'number' && ((err.status >= 520 && err.status <= 524) || err.status === 530 || err.status === 540)) return true;
   if (typeof err.code === 'string' && /^PGRST00[0-3]$/.test(err.code)) return true;
   if (err.code === 'PGRST301' || err.code === 'PGRST303') return true;
   const message = typeof err.message === 'string' ? err.message : '';
