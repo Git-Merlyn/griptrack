@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase';
 import { deleteById } from '../lib/deleteById';
 import { isTransientSyncError } from '../lib/sync';
+import { queuedLocationLimitMessage } from '../lib/plan';
 import { useAuthContext } from '../context/AuthContext';
 import { useSyncContext } from '../context/SyncContext';
 import {
@@ -48,6 +49,12 @@ export function useLocationMutations() {
       if (error && !cannotReachServer(error, status)) throw new Error(error.message);
       saved = !error;
     }
+    if (!saved) {
+      // About to be queued: refuse now if the phone knows the plan is full,
+      // so the location does not appear and then vanish at the next sync.
+      const limitMessage = queuedLocationLimitMessage(profile.org_id);
+      if (limitMessage) throw new Error(limitMessage);
+    }
     upsertLocation(newLoc);
     if (!saved) enqueue('insert', newLoc);
 
@@ -81,6 +88,10 @@ export function useLocationMutations() {
         .eq('id', id);
       if (error && !cannotReachServer(error, status)) throw new Error(error.message);
       saved = !error;
+    }
+    if (!saved && isActive && profile?.org_id) {
+      const limitMessage = queuedLocationLimitMessage(profile.org_id, id);
+      if (limitMessage) throw new Error(limitMessage);
     }
     setLocationActiveLocal(id, isActive);
     if (!saved) enqueue('update', { id, patch: { is_active: isActive } });

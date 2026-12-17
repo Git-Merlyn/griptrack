@@ -429,6 +429,24 @@ export function replaceEquipmentForTeam(
 }
 
 // Teams-off: the whole org is one flat pool (team_id null).
+/** Items this phone holds for the org, across teams (plan-limit pre-check). */
+export function countEquipmentForOrg(orgId: string): number {
+  const row = db.getFirstSync(
+    `SELECT COUNT(*) AS n FROM equipment_items WHERE org_id = ? AND name != '__placeholder__'`,
+    [orgId]
+  ) as { n: number } | null;
+  return row?.n ?? 0;
+}
+
+/** Active locations this phone holds for the org, optionally leaving one out. */
+export function countActiveLocationsForOrg(orgId: string, exceptId?: string): number {
+  const row = db.getFirstSync(
+    `SELECT COUNT(*) AS n FROM locations WHERE org_id = ? AND is_active = 1 AND id != ?`,
+    [orgId, exceptId ?? '']
+  ) as { n: number } | null;
+  return row?.n ?? 0;
+}
+
 export function getEquipmentByOrg(orgId: string): EquipmentItem[] {
   return db.getAllSync(
     `SELECT * FROM equipment_items

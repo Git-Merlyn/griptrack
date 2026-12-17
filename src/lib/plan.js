@@ -42,6 +42,10 @@ export function planAllows(plan, requiredPlan = "pro") {
 const PLAN_LIMIT_MESSAGE_PREFIX = "Plan limit:";
 const PLAN_LIMIT_CODE_PREFIX = "plan_limit:";
 
+/** Where the web's "Upgrade plan" button goes, and what it says. */
+export const UPGRADE_PLAN_PATH = "/pricing";
+export const UPGRADE_PLAN_LABEL = "Upgrade plan";
+
 export const PLAN_LIMIT_WEB_CTA =
   "The organization owner can upgrade the plan from the Billing page.";
 
@@ -73,6 +77,19 @@ export function planLimitMessage(err) {
   if (!planLimitOf(err)) return null;
   const message = (typeof err === "string" ? err : err.message) || "Plan limit reached.";
   return `${message} ${PLAN_LIMIT_WEB_CTA}`;
+}
+
+/** Only the owner can change the plan, so only the owner gets the button. */
+export function canUpgradePlan(role) {
+  return role === "owner";
+}
+
+/**
+ * Options for toast.error() when showing `err`: adds the "Upgrade plan"
+ * button for a plan-limit error seen by the owner, nothing otherwise.
+ */
+export function planLimitToast(err, role) {
+  return planLimitOf(err) && canUpgradePlan(role) ? { upgrade: true } : undefined;
 }
 
 /** Web text for a Pro-only action the user just tried on the Free plan. */

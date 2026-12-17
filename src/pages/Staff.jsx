@@ -8,6 +8,7 @@ import useUser from "@/context/useUser";
 import useTeam from "@/context/useTeam";
 import PaywallGate from "@/components/PaywallGate";
 import { planLimitMessage } from "@/lib/plan";
+import UpgradePlanLink from "@/components/UpgradePlanLink";
 import { ASSIGNABLE_ROLES as SHARED_ASSIGNABLE_ROLES } from "@shared/roles";
 import { revokeInvite, resendInviteBody } from "@/lib/orgInvites";
 import useConfirm from "@/hooks/useConfirm";
@@ -419,6 +420,7 @@ export default function Staff() {
 
       {/* ── Feedback ── */}
       {error   && <div className="text-red-400 text-sm">{error}</div>}
+      <UpgradePlanLink message={error} />
       {success && <div className="text-green-400 text-sm">{success}</div>}
 
       {/* ── Members grouped by team ── */}

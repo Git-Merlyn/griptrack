@@ -31,7 +31,7 @@ import { matchFileItemsToEquipment } from "./utils/pdfSelect";
 import { validateItemForm } from "./utils/itemValidation";
 import { buildImportRows } from "./utils/importRows";
 import { fetchTeamItemCounts } from "./utils/teamCounts";
-import { planAllows, planLimitMessage, proFeatureMessage } from "@/lib/plan";
+import { planAllows, planLimitMessage, planLimitToast, proFeatureMessage } from "@/lib/plan";
 import { bulkMoveToLocation } from "./utils/bulkMove";
 import useFilterPresets from "./hooks/useFilterPresets";
 import { PAGE_SIZE_OPTIONS } from "./hooks/useInventoryView";
@@ -771,7 +771,7 @@ const DashboardPage = () => {
     hasTeamSelected = true,
     loadingEquipment = false,
   } = useContext(EquipmentContext);
-  const { profile, authUser, orgId, effectivePlan, isCoordinator } = useUser();
+  const { profile, authUser, orgId, effectivePlan, isCoordinator, role } = useUser();
   // Pro features on this page: the audit-history export and PDF export (audit M9).
   const canUsePro = planAllows(effectivePlan, "pro");
   // Best-effort human-readable identity for equipment_audit.actor — used
@@ -1189,6 +1189,7 @@ const DashboardPage = () => {
           planLimitMessage(saveError) ??
             (saveError?.message ||
               "Couldn't save the location. Check your connection and try again."),
+          planLimitToast(saveError, role),
         );
         return;
       }

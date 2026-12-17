@@ -4,6 +4,7 @@ import { deleteById } from '../lib/deleteById';
 import { EquipmentItem, ParsedPDFItem } from '../lib/types';
 import { normalizeImportRow } from '../lib/importFile';
 import { isTransientSyncError } from '../lib/sync';
+import { queuedItemLimitMessage } from '../lib/plan';
 import { useAuthContext } from '../context/AuthContext';
 import { useTeamContext } from '../context/TeamContext';
 import { useOrgContext } from '../context/OrgContext';
@@ -104,6 +105,12 @@ export function useEquipmentMutations(): UseMutationsReturn {
         throw new Error('No org or team selected');
       }
 
+      // An add that would be queued is refused here when the phone already
+      // knows the plan is full: queued, it would show in the list and then
+      // vanish at the next sync. Worked out before the new row is written.
+      const limitMessage = queuedItemLimitMessage(profile.org_id);
+      if (!isOnline && limitMessage) throw new Error(limitMessage);
+
       const now = new Date().toISOString();
       const newId = generateId();
 
@@ -142,7 +149,14 @@ export function useEquipmentMutations(): UseMutationsReturn {
           bumpLocalVersion();
           return data as EquipmentItem;
         }
-        if (!cannotReachServer(error, status)) throw error;
+        // Not saved: take the row written above back out of the list, both
+        // when the server refused it and when it would be queued over the limit.
+        const refused = !cannotReachServer(error, status);
+        if (refused || limitMessage) {
+          deleteEquipmentItemLocal(newId);
+          bumpLocalVersion();
+          throw refused ? error : new Error(limitMessage as string);
+        }
       }
 
       enqueueOp({ table_name: EQUIPMENT_TABLE, operation: 'insert', payload: JSON.stringify(localItem) });
