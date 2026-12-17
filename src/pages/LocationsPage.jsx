@@ -3,7 +3,8 @@ import { supabase } from "@/lib/supabaseClient";
 import { deleteByIds } from "@/lib/deleteRows";
 import EquipmentContext from "@/context/EquipmentContext";
 import useUser from "@/context/useUser";
-import { planLimitMessage } from "@/lib/plan";
+import { planLimitMessage, planLimitToast } from "@/lib/plan";
+import UpgradePlanLink from "@/components/UpgradePlanLink";
 
 // Server-side count of equipment rows at a location across the WHOLE org
 // (audit L23). The equipment list in EquipmentContext is scoped to the active
@@ -20,7 +21,7 @@ async function countItemsAt(orgId, locationName) {
 }
 
 const LocationsPage = () => {
-  const { orgId, isCoordinator, ghostReadOnly } = useUser();
+  const { orgId, isCoordinator, ghostReadOnly, role } = useUser();
   const { locations, loadLocations } = useContext(EquipmentContext);
   // Write controls: owner/admin, never a read-only ghost. RLS also lets
   // department heads add/rename locations; they do that in the mobile app,
@@ -88,7 +89,7 @@ const LocationsPage = () => {
       .insert({ org_id: orgId, name, description: newDesc.trim() || null });
 
     if (error) {
-      setCreateError(planLimitMessage(error) ?? error.message);
+      setCreateError(planLimitMessage(error, role) ?? error.message);
     } else {
       setNewName("");
       setNewDesc("");
@@ -107,8 +108,9 @@ const LocationsPage = () => {
       .select("id");
     if (error || !changed?.length) {
       window.toast?.error?.(
-        planLimitMessage(error) ??
+        planLimitMessage(error, role) ??
           (error?.message || "You don't have permission to change this location."),
+        planLimitToast(error, role),
       );
     }
     await loadLocations();
@@ -236,6 +238,7 @@ const LocationsPage = () => {
             {createError && (
               <p className="text-red-400 text-sm">{createError}</p>
             )}
+            <UpgradePlanLink message={createError} />
             <div className="flex justify-end">
               <button
                 type="submit"

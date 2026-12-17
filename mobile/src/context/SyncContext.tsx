@@ -46,6 +46,7 @@ import {
   deleteEquipmentItemLocal,
 } from '../lib/db';
 import { drainNoticeText, drainQueue, pullFromSupabase, type SyncDeps } from '../lib/sync';
+import { refreshCachedPlan } from '../lib/plan';
 import { EquipmentItem, ItemCheck } from '../lib/types';
 import { useAuthContext } from './AuthContext';
 import { useTeamContext } from './TeamContext';
@@ -269,6 +270,9 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       setLastSyncedAt(now);
       setSyncMeta('last_synced', now.toISOString());
       bumpLocalVersion();
+      // Remember the org's plan for the offline plan-limit check. Not awaited
+      // and never throws: a sync does not wait on it or fail because of it.
+      void refreshCachedPlan(supabase, profile.org_id);
     } catch (e: any) {
       console.error('[Sync] sync failed', e);
       setSyncError(e?.message ?? 'Sync failed');

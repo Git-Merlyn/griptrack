@@ -42,6 +42,10 @@ export function planAllows(plan, requiredPlan = "pro") {
 const PLAN_LIMIT_MESSAGE_PREFIX = "Plan limit:";
 const PLAN_LIMIT_CODE_PREFIX = "plan_limit:";
 
+/** Where the web's "Upgrade plan" button goes, and what it says. */
+export const UPGRADE_PLAN_PATH = "/pricing";
+export const UPGRADE_PLAN_LABEL = "Upgrade plan";
+
 export const PLAN_LIMIT_WEB_CTA =
   "The organization owner can upgrade the plan from the Billing page.";
 
@@ -64,15 +68,33 @@ export function planLimitOf(err) {
   return null;
 }
 
+/** What someone who cannot change the plan is told to do about a limit. */
+export const PLAN_LIMIT_ASK_OWNER = "Talk to your organization owner about upgrading.";
+
 /**
- * Web-only display text for a plan-limit error: the server's neutral message
- * plus the upgrade call-to-action. Returns null when `err` is not a plan-limit
- * error, so callers can write `planLimitMessage(err) ?? err.message`.
+ * Web-only display text for a plan-limit error. The owner sees the server's
+ * neutral message on its own, with the "Upgrade plan" button beside it
+ * (planLimitToast / UpgradePlanLink). Everyone else sees the message plus who
+ * to ask. Returns null when `err` is not a plan-limit error, so callers can
+ * write `planLimitMessage(err, role) ?? err.message`.
  */
-export function planLimitMessage(err) {
+export function planLimitMessage(err, role) {
   if (!planLimitOf(err)) return null;
   const message = (typeof err === "string" ? err : err.message) || "Plan limit reached.";
-  return `${message} ${PLAN_LIMIT_WEB_CTA}`;
+  return canUpgradePlan(role) ? message : `${message} ${PLAN_LIMIT_ASK_OWNER}`;
+}
+
+/** Only the owner can change the plan, so only the owner gets the button. */
+export function canUpgradePlan(role) {
+  return role === "owner";
+}
+
+/**
+ * Options for toast.error() when showing `err`: adds the "Upgrade plan"
+ * button for a plan-limit error seen by the owner, nothing otherwise.
+ */
+export function planLimitToast(err, role) {
+  return planLimitOf(err) && canUpgradePlan(role) ? { upgrade: true } : undefined;
 }
 
 /** Web text for a Pro-only action the user just tried on the Free plan. */

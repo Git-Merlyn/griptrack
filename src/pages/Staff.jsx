@@ -8,6 +8,7 @@ import useUser from "@/context/useUser";
 import useTeam from "@/context/useTeam";
 import PaywallGate from "@/components/PaywallGate";
 import { planLimitMessage } from "@/lib/plan";
+import UpgradePlanLink from "@/components/UpgradePlanLink";
 import { ASSIGNABLE_ROLES as SHARED_ASSIGNABLE_ROLES } from "@shared/roles";
 import { revokeInvite, resendInviteBody } from "@/lib/orgInvites";
 import useConfirm from "@/hooks/useConfirm";
@@ -125,7 +126,7 @@ function MemberRow({ member, teams, onChangeRole, onChangeTeam, onRemove, isSelf
 
 // ── Staff Page ────────────────────────────────────────────────────────────────
 export default function Staff() {
-  const { orgId, authUser, isCoordinator, ghostReadOnly } = useUser();
+  const { orgId, authUser, isCoordinator, ghostReadOnly, role } = useUser();
   const { teams, loadingTeams, activeTeamId } = useTeam();
   const [confirm, confirmDialog] = useConfirm();
 
@@ -224,7 +225,7 @@ export default function Staff() {
         body: { email: sentTo, orgId, role: inviteRole, teamId: inviteTeamId || null },
       });
     } catch (inviteErr) {
-      setError(planLimitMessage(inviteErr) ?? (inviteErr.message || "Invite failed"));
+      setError(planLimitMessage(inviteErr, role) ?? (inviteErr.message || "Invite failed"));
       return;
     } finally {
       setInviting(false);
@@ -419,6 +420,7 @@ export default function Staff() {
 
       {/* ── Feedback ── */}
       {error   && <div className="text-red-400 text-sm">{error}</div>}
+      <UpgradePlanLink message={error} />
       {success && <div className="text-green-400 text-sm">{success}</div>}
 
       {/* ── Members grouped by team ── */}

@@ -47,7 +47,7 @@ export function dismiss(id) {
   }
 }
 
-function push(type, message) {
+function push(type, message, options) {
   const text = toText(message);
   if (!text) return null;
 
@@ -60,7 +60,8 @@ function push(type, message) {
   }
 
   const id = nextId++;
-  toasts = [...toasts, { id, type, message: text }];
+  // options.upgrade: show the "Upgrade plan" button (see planLimitToast).
+  toasts = [...toasts, { id, type, message: text, upgrade: options?.upgrade === true }];
   while (toasts.length > MAX_VISIBLE) {
     clearTimer(toasts[0].id);
     toasts = toasts.slice(1);
@@ -70,10 +71,10 @@ function push(type, message) {
   return id;
 }
 
-export const toast = Object.assign((message) => push("info", message), {
-  success: (message) => push("success", message),
-  error: (message) => push("error", message),
-  info: (message) => push("info", message),
+export const toast = Object.assign((message, options) => push("info", message, options), {
+  success: (message, options) => push("success", message, options),
+  error: (message, options) => push("error", message, options),
+  info: (message, options) => push("info", message, options),
   dismiss,
 });
 

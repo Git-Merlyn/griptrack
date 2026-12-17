@@ -6,6 +6,8 @@ jest.mock('../lib/db', () => ({
   generateId: jest.fn(() => 'generated-id'),
   getEquipmentById: jest.fn(),
 }));
+const mockItemLimit = jest.fn((): string | null => null);
+jest.mock('../lib/plan', () => ({ queuedItemLimitMessage: () => mockItemLimit() }));
 jest.mock('../context/AuthContext', () => ({
   useAuthContext: () => ({
     profile: { id: 'user-1', email: 'alice@example.com', org_id: 'org', role: 'owner' },
@@ -58,6 +60,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockOnline = false;
   mockTeam = null;
+  mockItemLimit.mockReturnValue(null);
 });
 
 describe('updateItem offline (L37)', () => {
@@ -176,6 +179,25 @@ describe('online but the server cannot be reached', () => {
     expect(queued()).toMatchObject({ id: 'generated-id', name: 'Sandbag' });
   });
 
+  it('addItem over the plan limit is refused instead of queued, and leaves nothing in the list', async () => {
+    mockTeam = 'team';
+    mockItemLimit.mockReturnValue('Plan limit: this organization\'s plan allows up to 50 equipment items.');
+    serverAnswers(UNREACHABLE);
+    const { result } = await renderHook(() => useEquipmentMutations());
+    await expect(result.current.addItem(fields)).rejects.toThrow('Plan limit: this organization');
+    expect(mockEnqueue).not.toHaveBeenCalled();
+    expect(deleteEquipmentItemLocal).toHaveBeenCalledWith('generated-id');
+  });
+
+  it('addItem the server refused is taken back out of the list', async () => {
+    mockTeam = 'team';
+    serverAnswers({ error: { code: 'P0001', hint: 'plan_limit:items', message: 'Plan limit: x' }, data: null, status: 400 });
+    const { result } = await renderHook(() => useEquipmentMutations());
+    await expect(result.current.addItem(fields)).rejects.toMatchObject({ code: 'P0001' });
+    expect(deleteEquipmentItemLocal).toHaveBeenCalledWith('generated-id');
+    expect(mockEnqueue).not.toHaveBeenCalled();
+  });
+
   it('reportDamage marks the item on the phone and queues the edit and the damage note', async () => {
     serverAnswers(UNREACHABLE);
     const { result } = await renderHook(() => useEquipmentMutations());
@@ -191,6 +213,22 @@ describe('online but the server cannot be reached', () => {
     await expect(result.current.deleteItem('i1')).rejects.toMatchObject({ code: '42501' });
     expect(mockEnqueue).not.toHaveBeenCalled();
     expect(deleteEquipmentItemLocal).not.toHaveBeenCalled();
+  });
+});
+
+describe('addItem offline at the plan limit', () => {
+  it('is refused before anything is written or queued', async () => {
+    mockTeam = 'team';
+    mockItemLimit.mockReturnValue("Plan limit: this organization's plan allows up to 50 equipment items.");
+    const { result } = await renderHook(() => useEquipmentMutations());
+    await expect(
+      result.current.addItem({
+        name: 'Sandbag', category: '', source: '', location: 'Truck 1',
+        quantity: 1, reserve_min: 0, status: 'Available', start_date: null, end_date: null,
+      }),
+    ).rejects.toThrow('Plan limit: this organization');
+    expect(mockUpsert).not.toHaveBeenCalled();
+    expect(mockEnqueue).not.toHaveBeenCalled();
   });
 });
 

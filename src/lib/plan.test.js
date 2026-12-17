@@ -6,6 +6,10 @@ import {
   planLimitMessage,
   proFeatureMessage,
   PLAN_LIMIT_WEB_CTA,
+  PLAN_LIMIT_ASK_OWNER,
+  planLimitToast,
+  canUpgradePlan,
+  UPGRADE_PLAN_PATH,
 } from "./plan";
 
 describe("computeEffectivePlan", () => {
@@ -70,7 +74,14 @@ describe("planLimitOf / planLimitMessage", () => {
   });
 
   it("adds the web-only upgrade call-to-action to the neutral server text", () => {
-    expect(planLimitMessage(dbError)).toBe(`${dbError.message} ${PLAN_LIMIT_WEB_CTA}`);
+    expect(planLimitMessage(dbError, "crew")).toBe(
+      `${dbError.message} Talk to your organization owner about upgrading.`,
+    );
+    expect(planLimitMessage(dbError)).toBe(`${dbError.message} ${PLAN_LIMIT_ASK_OWNER}`);
+  });
+
+  it("shows the owner the server text alone: the Upgrade plan button says the rest", () => {
+    expect(planLimitMessage(dbError, "owner")).toBe(dbError.message);
   });
 
   it("words Pro-only actions for the web", () => {
@@ -79,3 +90,28 @@ describe("planLimitOf / planLimitMessage", () => {
     );
   });
 });
+
+describe("planLimitToast (web Upgrade plan button)", () => {
+  const limit = { code: "P0001", hint: "plan_limit:items", message: "Plan limit: this organization's plan allows up to 50 equipment items." };
+
+  it("asks for the button when the owner hits a plan limit", () => {
+    expect(planLimitToast(limit, "owner")).toEqual({ upgrade: true });
+  });
+
+  it("leaves it off for everyone else, who cannot change the plan", () => {
+    for (const role of ["admin", "department_head", "crew", undefined]) {
+      expect(planLimitToast(limit, role)).toBeUndefined();
+      expect(canUpgradePlan(role)).toBe(false);
+    }
+  });
+
+  it("leaves it off for errors that are not plan limits", () => {
+    expect(planLimitToast(new Error("Admins only"), "owner")).toBeUndefined();
+    expect(planLimitToast(null, "owner")).toBeUndefined();
+  });
+
+  it("points at the pricing page", () => {
+    expect(UPGRADE_PLAN_PATH).toBe("/pricing");
+  });
+});
+

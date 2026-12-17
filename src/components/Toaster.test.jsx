@@ -91,3 +91,23 @@ describe("<Toaster />", () => {
     expect(screen.queryByText("hello")).toBeNull();
   });
 });
+
+describe("Upgrade plan button", () => {
+  it("shows under a toast that asks for it and links to the pricing page", () => {
+    render(<Toaster />);
+    act(() => {
+      toast.error("Plan limit: this organization's plan allows up to 50 equipment items.", { upgrade: true });
+    });
+    expect(screen.getByRole("link", { name: "Upgrade plan" })).toHaveAttribute("href", "/pricing");
+  });
+
+  it("is absent otherwise, even when the text is a plan-limit message", () => {
+    render(<Toaster />);
+    act(() => {
+      toast.error("Plan limit: this organization's plan allows 1 active location.");
+      toast.success("Saved");
+    });
+    expect(screen.queryByRole("link", { name: "Upgrade plan" })).toBeNull();
+  });
+});
+

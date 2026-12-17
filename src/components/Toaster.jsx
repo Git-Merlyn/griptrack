@@ -3,6 +3,7 @@
 // OUTSIDE the ErrorBoundary, so toasts still show on the crash screen.
 import { useSyncExternalStore } from "react";
 import { dismiss, getToasts, subscribe } from "@/lib/toast";
+import { UPGRADE_PLAN_LABEL, UPGRADE_PLAN_PATH } from "@/lib/plan";
 
 const BORDER = {
   success: "border-success/40",
@@ -36,7 +37,18 @@ export default function Toaster() {
           >
             {ICON[t.type] ?? ICON.info}
           </span>
-          <p className="min-w-0 flex-1 break-words">{t.message}</p>
+          <div className="min-w-0 flex-1">
+            <p className="break-words">{t.message}</p>
+            {/* A plain link: the Toaster sits outside the router. */}
+            {t.upgrade && (
+              <a
+                href={UPGRADE_PLAN_PATH}
+                className="mt-2 inline-block rounded-lg bg-accent px-3 py-1.5 text-sm font-semibold text-black hover:opacity-90"
+              >
+                {UPGRADE_PLAN_LABEL}
+              </a>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => dismiss(t.id)}
