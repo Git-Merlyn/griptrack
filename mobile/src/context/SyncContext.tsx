@@ -249,7 +249,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         // Connection/auth dropped mid-drain: the rest of the queue is intact
         // and retries on the next reconnect/foreground. Pulling now would
         // fail the same way, so stop here.
-        setSyncError('connection lost — offline changes are saved and will retry');
+        setSyncError('Offline changes are saved and will retry');
         return true;
       }
 

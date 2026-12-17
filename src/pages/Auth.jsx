@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { supabase } from "@/lib/supabaseClient";
+import { authErrorMessage } from "@/lib/authErrorMessage";
 
 // Sign-up role (WP25, TODO 9.17). Stored on the profile by handle_new_user():
 // "owner" gets an organization on first sign-in, "crew" waits for an invite.
@@ -96,7 +97,7 @@ export default function Auth({ mode: entryMode = "normal" }) {
         if (error) throw error;
       }
     } catch (e2) {
-      setErr(e2?.message || "Auth failed");
+      setErr(authErrorMessage(e2));
     } finally {
       setBusy(false);
     }
