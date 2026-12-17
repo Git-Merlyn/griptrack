@@ -6,6 +6,7 @@ import {
   planLimitMessage,
   proFeatureMessage,
   PLAN_LIMIT_WEB_CTA,
+  PLAN_LIMIT_ASK_OWNER,
   planLimitToast,
   canUpgradePlan,
   UPGRADE_PLAN_PATH,
@@ -73,7 +74,14 @@ describe("planLimitOf / planLimitMessage", () => {
   });
 
   it("adds the web-only upgrade call-to-action to the neutral server text", () => {
-    expect(planLimitMessage(dbError)).toBe(`${dbError.message} ${PLAN_LIMIT_WEB_CTA}`);
+    expect(planLimitMessage(dbError, "crew")).toBe(
+      `${dbError.message} Talk to your organization owner about upgrading.`,
+    );
+    expect(planLimitMessage(dbError)).toBe(`${dbError.message} ${PLAN_LIMIT_ASK_OWNER}`);
+  });
+
+  it("shows the owner the server text alone: the Upgrade plan button says the rest", () => {
+    expect(planLimitMessage(dbError, "owner")).toBe(dbError.message);
   });
 
   it("words Pro-only actions for the web", () => {

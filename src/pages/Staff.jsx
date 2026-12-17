@@ -126,7 +126,7 @@ function MemberRow({ member, teams, onChangeRole, onChangeTeam, onRemove, isSelf
 
 // ── Staff Page ────────────────────────────────────────────────────────────────
 export default function Staff() {
-  const { orgId, authUser, isCoordinator, ghostReadOnly } = useUser();
+  const { orgId, authUser, isCoordinator, ghostReadOnly, role } = useUser();
   const { teams, loadingTeams, activeTeamId } = useTeam();
   const [confirm, confirmDialog] = useConfirm();
 
@@ -225,7 +225,7 @@ export default function Staff() {
         body: { email: sentTo, orgId, role: inviteRole, teamId: inviteTeamId || null },
       });
     } catch (inviteErr) {
-      setError(planLimitMessage(inviteErr) ?? (inviteErr.message || "Invite failed"));
+      setError(planLimitMessage(inviteErr, role) ?? (inviteErr.message || "Invite failed"));
       return;
     } finally {
       setInviting(false);

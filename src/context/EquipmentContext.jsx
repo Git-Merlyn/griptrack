@@ -471,7 +471,7 @@ export const EquipmentProvider = ({ children }) => {
 
     if (error) {
       console.error("Supabase insert failed", error);
-      if (!silent) window.toast?.error?.(planLimitMessage(error) ?? (error.message || "Failed to add items"), planLimitToast(error, role));
+      if (!silent) window.toast?.error?.(planLimitMessage(error, role) ?? (error.message || "Failed to add items"), planLimitToast(error, role));
       throw error;
     }
 

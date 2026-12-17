@@ -1186,7 +1186,7 @@ const DashboardPage = () => {
         // with no error (name raced in, no org) gets the generic text. Keep
         // the dialog open with the typed name so the user can retry or cancel.
         window.toast?.error?.(
-          planLimitMessage(saveError) ??
+          planLimitMessage(saveError, role) ??
             (saveError?.message ||
               "Couldn't save the location. Check your connection and try again."),
           planLimitToast(saveError, role),

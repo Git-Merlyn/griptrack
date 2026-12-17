@@ -89,7 +89,7 @@ const LocationsPage = () => {
       .insert({ org_id: orgId, name, description: newDesc.trim() || null });
 
     if (error) {
-      setCreateError(planLimitMessage(error) ?? error.message);
+      setCreateError(planLimitMessage(error, role) ?? error.message);
     } else {
       setNewName("");
       setNewDesc("");
@@ -108,7 +108,7 @@ const LocationsPage = () => {
       .select("id");
     if (error || !changed?.length) {
       window.toast?.error?.(
-        planLimitMessage(error) ??
+        planLimitMessage(error, role) ??
           (error?.message || "You don't have permission to change this location."),
         planLimitToast(error, role),
       );
