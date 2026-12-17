@@ -252,6 +252,28 @@ describe('moveEquipment (offline)', () => {
 describe('moveEquipment (online)', () => {
   const online = { ...moveBase, isOnline: true };
 
+  it('queues the move when the server cannot be reached, with the same op id it tried', async () => {
+    mockRpc.mockResolvedValueOnce({ data: null, error: { code: '', message: 'TypeError: Network request failed' }, status: 0 });
+
+    const result = await moveEquipment({ sourceItem: base, moveQty: 2, toLocation: 'Truck 2', allItems: [base], ...online });
+
+    expect(result).toMatchObject({ success: true, movedQty: 2, queued: true });
+    expect(mockRpc).toHaveBeenCalledTimes(1);
+    const calls = queuedCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].payload.p_op_id).toBe(mockRpc.mock.calls[0][1].p_op_id);
+    expect(calls[0].payload).toMatchObject({ p_source: '1', p_qty: 2, p_to_location: 'Truck 2' });
+  });
+
+  it('does not queue a move the server refused', async () => {
+    mockRpc.mockResolvedValueOnce({ data: null, error: { code: '42501', message: 'not allowed to move this item' }, status: 403 });
+
+    const result = await moveEquipment({ sourceItem: base, moveQty: 2, toLocation: 'Truck 2', allItems: [base], ...online });
+
+    expect(result.success).toBe(false);
+    expect(mockEnqueue).not.toHaveBeenCalled();
+  });
+
   it('calls move_equipment once and writes the returned rows to SQLite', async () => {
     const serverSource = { ...base, quantity: 3, updated_at: '2026-10-21T00:00:00Z' };
     const serverDest = { ...base, id: 'srv-new', location: 'Truck 2', quantity: 2 };
@@ -269,7 +291,9 @@ describe('moveEquipment (online)', () => {
     expect(mockRpc).toHaveBeenCalledTimes(1);
     expect(mockRpc.mock.calls[0][0]).toBe('move_equipment');
     expect(mockRpc.mock.calls[0][1]).toMatchObject({ p_source: '1', p_qty: 2, p_to_location: 'Truck 2' });
-    expect(mockRpc.mock.calls[0][1].p_op_id).toBeUndefined();
+    // The op id goes with the direct call too, so a queued retry of a move
+    // the server already did is a no-op.
+    expect(typeof mockRpc.mock.calls[0][1].p_op_id).toBe('string');
     expect(mockUpsert).toHaveBeenCalledWith(serverSource);
     expect(mockUpsert).toHaveBeenCalledWith(serverDest);
     expect(mockEnqueue).not.toHaveBeenCalled();
