@@ -29,6 +29,7 @@ import NetInfo from '@react-native-community/netinfo';
 import type { Session, User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import { UserProfile } from '../lib/types';
+import { authErrorMessage } from '../lib/authErrorMessage';
 import {
   BootstrapPayload,
   Identity,
@@ -389,7 +390,7 @@ export function useAuth(): UseAuthReturn {
 
   const signIn = useCallback(async (email: string, password: string) => {
     const { error } = await supabase.auth.signInWithPassword({ email, password });
-    return { error: error?.message ?? null };
+    return { error: authErrorMessage(error) };
   }, []);
 
   // L31: auth-js keeps the stored session when /logout cannot be reached
@@ -428,7 +429,7 @@ export function useAuth(): UseAuthReturn {
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
       redirectTo: PASSWORD_RESET_URL,
     });
-    return { error: error?.message ?? null };
+    return { error: authErrorMessage(error) };
   }, []);
 
   return {
