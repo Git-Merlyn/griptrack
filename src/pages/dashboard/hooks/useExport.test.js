@@ -8,6 +8,8 @@ vi.mock("../utils/export", () => ({
   downloadCsv:     vi.fn(),
   rowsToPrintHtml: vi.fn(() => "<html>print</html>"),
   openPrintWindow: vi.fn(),
+  // Marks the list so tests can tell a re-sorted export from the screen's order.
+  sortForExport:   vi.fn((rows) => [...(rows || [])].reverse()),
 }));
 
 import { rowsToCsv, downloadCsv, rowsToPrintHtml, openPrintWindow } from "../utils/export";
@@ -51,10 +53,12 @@ describe("getExportRows", () => {
     expect(result.current.getExportRows()).toEqual(SORTED);
   });
 
-  it("scope=all + useCurrentView=false returns visibleEquipment", () => {
+  it("scope=all + useCurrentView=false returns every visible row", () => {
     const { result } = render();
     act(() => result.current.setExportUseCurrentView(false));
-    expect(result.current.getExportRows()).toEqual(VISIBLE);
+    const rows = result.current.getExportRows();
+    expect(rows).toHaveLength(VISIBLE.length);
+    expect(rows).toEqual(expect.arrayContaining(VISIBLE));
   });
 
   it("scope=single filters by exportSingleLocation", () => {
@@ -133,3 +137,19 @@ describe("doExport", () => {
     expect(openPrintWindow).not.toHaveBeenCalled();
   });
 });
+
+// ── Order of a full export ─────────────────────────────────────────────────
+describe("export order", () => {
+  it("keeps the screen's order when exporting the current view", () => {
+    const { result } = render();
+    expect(result.current.getExportRows().map((r) => r.id)).toEqual(["1", "2", "3"]);
+  });
+
+  it("re-sorts (category, then name) when exporting everything", () => {
+    const { result } = render();
+    act(() => result.current.setExportUseCurrentView(false));
+    // The mock reverses, standing in for the real sort.
+    expect(result.current.getExportRows().map((r) => r.id)).toEqual(["4", "3", "2", "1"]);
+  });
+});
+

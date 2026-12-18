@@ -125,6 +125,11 @@ const ExportModal = ({
                 />
                 Export current view only (search + sort)
               </label>
+              {!exportUseCurrentView && (
+                <p className="text-xs text-gray-400 -mt-1">
+                  Everything is exported, sorted by category, then name.
+                </p>
+              )}
 
               <div>
                 <div className="text-sm text-gray-300 mb-2">Scope</div>

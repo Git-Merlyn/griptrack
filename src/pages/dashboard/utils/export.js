@@ -14,6 +14,29 @@ export function csvEscape(value) {
   return s;
 }
 
+// "2x4" before "10x12", and upper/lower case together.
+const byText = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+/** Compares two rows by name, for use as a sort's tie-break. */
+export function compareByName(a, b) {
+  return byText.compare(String(a?.name ?? "").trim(), String(b?.name ?? "").trim());
+}
+
+/**
+ * A copy of `rows` in the order a full export uses: by category, then by
+ * name inside each category. Rows with no category go last.
+ */
+export function sortForExport(rows) {
+  const list = Array.isArray(rows) ? [...rows] : [];
+  const cat = (r) => String(r?.category ?? "").trim();
+  return list.sort((a, b) => {
+    const ca = cat(a);
+    const cb = cat(b);
+    if (!ca !== !cb) return ca ? -1 : 1;
+    return byText.compare(ca, cb) || compareByName(a, b);
+  });
+}
+
 export function rowsToCsv(rows) {
   const header = [
     "Item ID",

@@ -1,6 +1,7 @@
 import { matchesSearch } from "@/lib/searchMatch";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import useDebounce from "@/hooks/useDebounce";
+import { compareByName } from "../utils/export";
 
 export const PAGE_SIZE_OPTIONS = [
   { label: "50",  value: 50 },
@@ -115,8 +116,14 @@ export default function useInventoryView({
       const av = getVal(a);
       const bv = getVal(b);
 
-      if (typeof av === "number" && typeof bv === "number") return (av - bv) * dir;
-      return String(av).toLowerCase().localeCompare(String(bv).toLowerCase()) * dir;
+      // Rows that tie on the sorted column (every item in one category, say)
+      // go by name, always A to Z. Without this they kept the order the server
+      // sent them in, which looks random.
+      const primary =
+        typeof av === "number" && typeof bv === "number"
+          ? (av - bv) * dir
+          : String(av).toLowerCase().localeCompare(String(bv).toLowerCase()) * dir;
+      return primary || compareByName(a, b);
     });
 
     return [...pinned, ...rest];
