@@ -6,6 +6,8 @@ import {
   openPrintWindow,
   lowStockToCsv,
   belowReserveRows,
+  sortForExport,
+  compareByName,
 } from "./export";
 
 describe("export.js", () => {
@@ -192,3 +194,45 @@ describe("low-stock export (M5)", () => {
     expect(belowReserveRows([item(2, 2)])).toHaveLength(0);
   });
 });
+
+describe("sortForExport", () => {
+  const rows = [
+    { id: 1, name: "Zip ties", category: "Misc" },
+    { id: 2, name: "10x12 Blue", category: "Blue Screen" },
+    { id: 3, name: "apple box", category: "Accessories" },
+    { id: 4, name: "2x4 Blue", category: "Blue Screen" },
+    { id: 5, name: "C-Stand", category: "" },
+    { id: 6, name: "Apple Box Topper", category: "accessories" },
+    { id: 7, name: "Baby plate", category: null },
+  ];
+
+  it("orders by category, then by name inside a category", () => {
+    expect(sortForExport(rows).map((r) => r.name)).toEqual([
+      "apple box",
+      "Apple Box Topper",
+      "2x4 Blue",
+      "10x12 Blue",
+      "Zip ties",
+      "Baby plate",
+      "C-Stand",
+    ]);
+  });
+
+  it("puts items with no category last, and ignores case", () => {
+    const sorted = sortForExport(rows);
+    expect(sorted.slice(-2).map((r) => r.id)).toEqual([7, 5]);
+    expect(sorted.slice(0, 2).map((r) => r.id)).toEqual([3, 6]);
+  });
+
+  it("sorts numbers in names by value: 2x4 before 10x12", () => {
+    expect(compareByName({ name: "2x4" }, { name: "10x12" })).toBeLessThan(0);
+  });
+
+  it("returns a copy and copes with nothing", () => {
+    const input = [...rows];
+    sortForExport(input);
+    expect(input.map((r) => r.id)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(sortForExport(null)).toEqual([]);
+  });
+});
+

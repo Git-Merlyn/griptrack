@@ -4,6 +4,7 @@ import {
   openPrintWindow,
   rowsToCsv,
   rowsToPrintHtml,
+  sortForExport,
 } from "../utils/export";
 
 export default function useExport({ sortedEquipment, visibleEquipment } = {}) {
@@ -19,9 +20,9 @@ export default function useExport({ sortedEquipment, visibleEquipment } = {}) {
       ? Array.isArray(sortedEquipment)
         ? sortedEquipment
         : []
-      : Array.isArray(visibleEquipment)
-        ? visibleEquipment
-        : [];
+      : // Everything, not the screen's order: the list arrives from the server
+        // in no useful order, so sort it by category, then name.
+        sortForExport(visibleEquipment);
 
     if (exportScope === "all") return base;
 
