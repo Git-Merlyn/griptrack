@@ -6,6 +6,7 @@ import { signOutWithLocalFallback } from "@/lib/signOut";
 import { isPlaceholderOrgName } from "@/lib/orgName";
 import { canSwitchTeams as roleCanSwitchTeams, isOrgAdmin } from "@shared/roles";
 import { computeEffectivePlan } from "@/lib/plan";
+import { bootstrapErrorReport } from "@/lib/bootstrapErrorReport";
 
 // Ghost state when the session is NOT a platform-admin ghost (the normal case).
 const GHOST_OFF = { active: false, canWrite: false };
@@ -173,7 +174,8 @@ const UserProvider = ({ children }) => {
       if (error || !boot) {
         const bootError = error ?? new Error("bootstrap_session returned no data");
         console.error("bootstrap_session failed", bootError);
-        Sentry.captureException(bootError, { tags: { area: "bootstrap_session" } });
+        const report = bootstrapErrorReport(bootError);
+        if (report) Sentry.captureException(report.error, report.context);
         setOrgId(null);
         setRole(null);
         setOrgName("");
