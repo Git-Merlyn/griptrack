@@ -1,10 +1,11 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
 import { deleteById } from '../lib/deleteById';
 import { EquipmentItem, ParsedPDFItem } from '../lib/types';
 import { normalizeImportRow } from '../lib/importFile';
 import { isTransientSyncError } from '../lib/sync';
 import { queuedItemLimitMessage } from '../lib/plan';
+import { tracked } from '../lib/activity';
 import { useAuthContext } from '../context/AuthContext';
 import { useTeamContext } from '../context/TeamContext';
 import { useOrgContext } from '../context/OrgContext';
@@ -351,5 +352,16 @@ export function useEquipmentMutations(): UseMutationsReturn {
     [profile, userId, updatedBy, isOnline, bumpLocalVersion]
   );
 
-  return { addItem, addMultipleItems, updateItem, deleteItem, reportDamage };
+  // Beta activity monitor: the kind of action, or the error message shown.
+  // addMultipleItems calls addItem itself, so it is not wrapped again.
+  return useMemo(
+    () => ({
+      addItem: tracked('item_add', addItem),
+      addMultipleItems,
+      updateItem: tracked('item_edit', updateItem),
+      deleteItem: tracked('item_delete', deleteItem),
+      reportDamage: tracked('damage_report', reportDamage),
+    }),
+    [addItem, addMultipleItems, updateItem, deleteItem, reportDamage]
+  );
 }

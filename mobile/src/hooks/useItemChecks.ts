@@ -7,6 +7,7 @@ import { useTeamContext } from '../context/TeamContext';
 import { useOrgContext } from '../context/OrgContext';
 import { useSyncContext } from '../context/SyncContext';
 import { deleteCheckLocal, deleteChecksLocal, enqueueOp, getChecksByOrg, upsertCheck } from '../lib/db';
+import { tracked } from '../lib/activity';
 
 const SET_RPC = 'set_equipment_checked';
 const RESET_RPC = 'reset_equipment_checks';
@@ -130,5 +131,8 @@ export function useItemChecks(): UseItemChecksReturn {
     [orgId, teamsEnabled, activeTeamId, isOnline, bumpLocalVersion]
   );
 
-  return { checks, setChecked, startNewCheck };
+  // Beta activity monitor: ticks fold into one row per minute of ticking.
+  const trackedSetChecked = useMemo(() => tracked('check_tick', setChecked), [setChecked]);
+  const trackedStartNewCheck = useMemo(() => tracked('check_reset', startNewCheck), [startNewCheck]);
+  return { checks, setChecked: trackedSetChecked, startNewCheck: trackedStartNewCheck };
 }

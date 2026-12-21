@@ -13,6 +13,7 @@ import { deleteByIds } from "../lib/deleteRows";
 import UserContext from "./UserContext";
 import TeamContext from "./TeamContext";
 import { planLimitMessage, planLimitToast } from "@/lib/plan";
+import { track } from "@/lib/activity";
 
 // Table names are fixed — dev/prod separation comes from the local Supabase
 // stack, not env-swapped table names (the old VITE_EQUIPMENT_TABLE indirection
@@ -479,6 +480,7 @@ export const EquipmentProvider = ({ children }) => {
 
     // Prepend newest items to match the load order (created_at desc)
     setEquipmentData((prev) => [...normalized, ...prev]);
+    if (normalized.length > 0) track("action", "item_add", { count: normalized.length });
 
     if (!silent) window.toast?.success?.(`${normalized.length} items added`);
     return normalized;
@@ -507,6 +509,7 @@ export const EquipmentProvider = ({ children }) => {
     setEquipmentData((prev) =>
       prev.filter((x) => String(x.id) !== String(rowId)),
     );
+    track("action", "item_delete");
     if (!silent) window.toast?.success?.("Item deleted");
   };
 
@@ -521,6 +524,7 @@ export const EquipmentProvider = ({ children }) => {
       const removed = new Set(removedIds);
       setEquipmentData((prev) => prev.filter((x) => !removed.has(String(x.id))));
     }
+    if (result.deleted.length > 0) track("action", "item_delete", { count: result.deleted.length });
     if (result.error) console.error("Supabase bulk delete failed", result.error);
     return {
       removedIds,
@@ -587,6 +591,7 @@ export const EquipmentProvider = ({ children }) => {
     setEquipmentData((prev) =>
       prev.map((x) => (String(x.id) === String(rowId) ? normalized : x)),
     );
+    track("action", "item_edit");
     if (!silent) window.toast?.success?.("Item updated");
     return normalized;
   };
@@ -651,6 +656,7 @@ export const EquipmentProvider = ({ children }) => {
     if (data?.kind === "noop") {
       throw new Error("Item is already at that location");
     }
+    track("action", "item_move");
 
     if (!silent) {
       if (!wholeRow && Number(data?.moved_qty) < qtyNum) {

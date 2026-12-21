@@ -12,6 +12,7 @@ import UpgradePlanLink from "@/components/UpgradePlanLink";
 import { ASSIGNABLE_ROLES as SHARED_ASSIGNABLE_ROLES } from "@shared/roles";
 import { revokeInvite, resendInviteBody } from "@/lib/orgInvites";
 import useConfirm from "@/hooks/useConfirm";
+import { track } from "@/lib/activity";
 
 // Role options available when inviting or changing an existing member.
 // The list itself is shared with mobile (owner is never assignable);
@@ -234,6 +235,7 @@ export default function Staff() {
     // Same message whether or not the address already has an account: the
     // server deliberately does not reveal which (C1). Existing users are
     // attached by accept_org_invite_for_user() on their next sign-in.
+    track("action", "staff_invite");
     setSuccess(
       `Invite sent to ${sentTo}. If they already have a GripTrack account, they'll join the next time they sign in.`,
     );

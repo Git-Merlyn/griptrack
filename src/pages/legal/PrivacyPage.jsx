@@ -3,7 +3,7 @@
 import LegalLayout from "./LegalLayout";
 
 const PrivacyPage = () => (
-  <LegalLayout title="Privacy Policy" updated="October 27, 2026">
+  <LegalLayout title="Privacy Policy" updated="December 21, 2026">
     <p>
       GripTrack ("we", "us") is equipment inventory software for film and
       television crews, available at griptrack.app and as a mobile app. This
@@ -87,8 +87,42 @@ const PrivacyPage = () => (
       The mobile app stores a copy of your organization's inventory on your
       device (so it works offline) and your login token in your device's
       secure storage. It does not access your camera, photos, contacts, or
-      location. CSV files are read on your device.
+      your device&apos;s location services (GPS). CSV files are read on your
+      device.
     </p>
+
+    <h2 id="beta-usage">Beta usage information</h2>
+    <p>
+      While GripTrack is in beta, the website and the mobile app keep a record
+      of how the app is used, so we can find problems and see what needs work.
+    </p>
+    <ul>
+      <li>
+        <strong>What is recorded.</strong> When you open the app, which screens
+        you open, the kind of action you take (for example &ldquo;added an
+        item&rdquo; or &ldquo;exported a CSV&rdquo;), error messages you are
+        shown, your device type and app version, and your approximate location
+        (town and region).
+      </li>
+      <li>
+        <strong>What is not recorded.</strong> Your item names, quantities,
+        searches, or anything you type. A record says that an item was edited,
+        not which item or what changed.
+      </li>
+      <li>
+        <strong>Approximate location.</strong> Worked out from your internet
+        address by our web host. We keep the town and region, not the address,
+        and the app never uses your device&apos;s location services.
+      </li>
+      <li>
+        <strong>Who can see it.</strong> Only GripTrack&apos;s developer. Other
+        people in your organization cannot.
+      </li>
+      <li>
+        <strong>How long.</strong> Each record is deleted after 90 days, and
+        the recording ends when the beta does.
+      </li>
+    </ul>
 
     <h2>PDF imports</h2>
     <p>

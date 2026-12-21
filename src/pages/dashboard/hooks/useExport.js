@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { track } from "@/lib/activity";
 import {
   downloadCsv,
   openPrintWindow,
@@ -68,6 +69,7 @@ export default function useExport({ sortedEquipment, visibleEquipment } = {}) {
 
     if (exportFormat === "csv") exportRowsToCsv(rows);
     else exportRowsToPdf(rows);
+    track("action", exportFormat === "csv" ? "export_csv" : "export_pdf");
 
     return { count: rows.length };
   }, [exportFormat, exportRowsToCsv, exportRowsToPdf, getExportRows]);
