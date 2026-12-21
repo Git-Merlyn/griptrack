@@ -126,6 +126,17 @@ export default function SettingsScreen() {
         </>
       )}
 
+      {/* ── Beta activity monitor disclosure ── */}
+      <TouchableOpacity
+        onPress={() => openLink('https://griptrack.app/privacy#beta-usage')}
+        hitSlop={8}
+        className="mb-3"
+      >
+        <Text className="text-text/40 text-xs text-center">
+          Beta: usage information is recorded to help fix problems. <Text className="underline">Details</Text>
+        </Text>
+      </TouchableOpacity>
+
       {/* ── Legal ── */}
       <View className="flex-row justify-center items-center gap-2 mt-2">
         <TouchableOpacity onPress={() => openLink('https://griptrack.app/privacy')} hitSlop={8}>

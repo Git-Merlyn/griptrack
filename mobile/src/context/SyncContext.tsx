@@ -47,6 +47,7 @@ import {
 } from '../lib/db';
 import { drainNoticeText, drainQueue, pullFromSupabase, type SyncDeps } from '../lib/sync';
 import { refreshCachedPlan } from '../lib/plan';
+import { flushActivity, initActivity, setActivityUser, track } from '../lib/activity';
 import { EquipmentItem, ItemCheck } from '../lib/types';
 import { useAuthContext } from './AuthContext';
 import { useTeamContext } from './TeamContext';
@@ -200,6 +201,11 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     } catch (e) {
       console.error('[Sync] local data ownership check failed', e);
     }
+    // Beta activity monitor: after the ownership check, so a queue saved by
+    // the previous person is already gone. One "open" per sign-in or launch.
+    initActivity(supabase);
+    setActivityUser(userId);
+    if (userId) track('session', 'open');
   }, [userId, resetAfterWipe]);
 
   const discardLocalData = useCallback(() => {
@@ -244,6 +250,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         setSyncNotice(notice);
         if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
         noticeTimerRef.current = setTimeout(() => setSyncNotice(null), 8000);
+        track('error', 'sync', { detail: notice });
       }
 
       if (stats.interrupted) {
@@ -251,6 +258,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         // and retries on the next reconnect/foreground. Pulling now would
         // fail the same way, so stop here.
         setSyncError('Offline changes are saved and will retry');
+        track('error', 'sync', { detail: 'Offline changes are saved and will retry' });
         return true;
       }
 
@@ -273,9 +281,12 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       // Remember the org's plan for the offline plan-limit check. Not awaited
       // and never throws: a sync does not wait on it or fail because of it.
       void refreshCachedPlan(supabase, profile.org_id);
+      // The server just answered, so hand in any queued activity events.
+      void flushActivity();
     } catch (e: any) {
       console.error('[Sync] sync failed', e);
       setSyncError(e?.message ?? 'Sync failed');
+      track('error', 'sync', { detail: e?.message ?? 'Sync failed' });
     } finally {
       // Entries may have been applied or dropped even when the sync failed.
       setPendingOps(getSyncQueueCount());

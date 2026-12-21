@@ -10,12 +10,17 @@ import App from "./App";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Toaster from "./components/Toaster";
 import AccountDeletedOverlay from "./components/dialogs/AccountDeletedOverlay";
-import { installGlobalToast } from "./lib/toast";
+import { installGlobalToast, setToastErrorReporter } from "./lib/toast";
+import { initActivity, track } from "./lib/activity";
+import { supabase } from "./lib/supabaseClient";
 import "./index.css";
 
 // window.toast backs ~50 `window.toast?.x?.()` call sites. Install it before
 // the first render so provider effects that report errors early are not lost.
 installGlobalToast();
+// Beta activity monitor (src/lib/activity.js): error messages people are shown.
+initActivity(supabase);
+setToastErrorReporter((message) => track("error", "message", { detail: message }));
 
 // Dev-only: permission testing panel.
 // import.meta.env.DEV is replaced with `false` at build time so Vite's

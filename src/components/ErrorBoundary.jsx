@@ -8,6 +8,7 @@
 import { Component } from "react";
 import * as Sentry from "@sentry/react";
 import FeedbackModal from "./feedback/FeedbackModal";
+import { track } from "@/lib/activity";
 
 export default class ErrorBoundary extends Component {
   constructor(props) {
@@ -21,6 +22,7 @@ export default class ErrorBoundary extends Component {
 
   componentDidCatch(error, info) {
     console.error("[ErrorBoundary] Uncaught error:", error, info);
+    track("error", "crash", { detail: error?.message });
     // No-op unless Sentry.init ran (VITE_SENTRY_DSN set in main.jsx)
     Sentry.captureException(error, {
       contexts: { react: { componentStack: info?.componentStack } },

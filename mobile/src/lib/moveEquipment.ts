@@ -21,6 +21,7 @@
 import { supabase } from './supabase';
 import { isTransientSyncError } from './sync';
 import { EquipmentItem } from './types';
+import { track } from './activity';
 import {
   upsertEquipmentItem,
   deleteEquipmentItemLocal,
@@ -109,7 +110,15 @@ export interface MoveRpcResult {
   dest?: EquipmentItem | null;
 }
 
-export async function moveEquipment({
+/** Moves an item; also tells the beta activity monitor how it went. */
+export async function moveEquipment(params: MoveParams): Promise<MoveResult> {
+  const result = await moveEquipmentUntracked(params);
+  if (result.success) track('action', 'item_move');
+  else track('error', 'message', { detail: result.error });
+  return result;
+}
+
+async function moveEquipmentUntracked({
   sourceItem,
   moveQty,
   toLocation,

@@ -2,6 +2,7 @@ import { supabase } from '../lib/supabase';
 import { deleteById } from '../lib/deleteById';
 import { isTransientSyncError } from '../lib/sync';
 import { queuedLocationLimitMessage } from '../lib/plan';
+import { tracked } from '../lib/activity';
 import { useAuthContext } from '../context/AuthContext';
 import { useSyncContext } from '../context/SyncContext';
 import {
@@ -125,7 +126,13 @@ export function useLocationMutations() {
     bumpLocalVersion();
   }
 
-  return { addLocation, renameLocation, toggleLocation, deleteLocation };
+  // Beta activity monitor: the kind of action, or the error message shown.
+  return {
+    addLocation: tracked('location_add', addLocation),
+    renameLocation: tracked('location_edit', renameLocation),
+    toggleLocation: tracked('location_edit', toggleLocation),
+    deleteLocation: tracked('location_delete', deleteLocation),
+  };
 }
 
 function enqueue(operation: 'insert' | 'update' | 'delete', payload: object): void {

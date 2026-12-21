@@ -5,7 +5,7 @@ import {
   Navigate,
   useLocation,
 } from "react-router-dom";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
 
 // Always-eager: these are entry points — every session hits one of them immediately
 import MainLayout from "./components/layout/MainLayout";
@@ -32,8 +32,10 @@ const TeamsPage       = lazy(() => import("./pages/TeamsPage"));
 const SettingsPage    = lazy(() => import("./pages/SettingsPage"));
 const PrivacyPage     = lazy(() => import("./pages/legal/PrivacyPage"));
 const TermsPage       = lazy(() => import("./pages/legal/TermsPage"));
+const AdminActivityPage = lazy(() => import("./pages/admin/AdminActivityPage"));
 
 import useUser from "./context/useUser";
+import { normalizePath, track } from "./lib/activity";
 import { Analytics } from "@vercel/analytics/react";
 import { SpeedInsights } from "@vercel/speed-insights/react";
 
@@ -90,6 +92,12 @@ const App = () => {
     logout,
     isPlatformAdmin,
   } = useUser();
+
+  // Beta activity monitor: which screens signed-in people open.
+  const signedInAndReady = Boolean(authUser) && !loadingOrg && !bootstrapError;
+  useEffect(() => {
+    if (signedInAndReady) track("screen", normalizePath(location.pathname));
+  }, [signedInAndReady, location.pathname]);
 
   return (
     <>
@@ -176,6 +184,10 @@ const App = () => {
                 <Route path="billing" element={<BillingPage />} />
                 <Route path="locations" element={<LocationsPage />} />
                 <Route path="settings" element={<SettingsPage />} />
+                {/* Beta activity monitor: platform admin only */}
+                {isPlatformAdmin && (
+                  <Route path="admin/activity" element={<AdminActivityPage />} />
+                )}
                 {/* Feature-gated routes — redirect to home if disabled */}
                 <Route
                   path="requests"

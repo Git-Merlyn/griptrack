@@ -47,9 +47,23 @@ export function dismiss(id) {
   }
 }
 
+// Called with the text of every error toast (main.jsx points it at the beta
+// activity monitor). A hook, so this file stays dependency-free.
+let errorReporter = null;
+export function setToastErrorReporter(fn) {
+  errorReporter = typeof fn === "function" ? fn : null;
+}
+
 function push(type, message, options) {
   const text = toText(message);
   if (!text) return null;
+  if (type === "error" && errorReporter) {
+    try {
+      errorReporter(text);
+    } catch {
+      // reporting must never stop a toast
+    }
+  }
 
   // The same message is already on screen (e.g. a context helper and the page
   // both report one failure): restart its timer instead of stacking a copy.

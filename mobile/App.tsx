@@ -11,6 +11,7 @@ import { TeamProvider } from './src/context/TeamContext';
 import { SyncProvider } from './src/context/SyncContext';
 import { OrgProvider } from './src/context/OrgContext';
 import RootNavigator from './src/navigation/RootNavigator';
+import { activeRouteName, track } from './src/lib/activity';
 
 // Supabase's own auto-refresh (autoRefreshToken: true) tries to recover any
 // persisted session on launch; a stale/invalid refresh token from a previous
@@ -23,7 +24,13 @@ LogBox.ignoreLogs(['AuthApiError: Invalid Refresh Token']);
 export default function App() {
   return (
     <SafeAreaProvider>
-      <NavigationContainer>
+      <NavigationContainer
+        // Beta activity monitor: which screens people open.
+        onStateChange={(state) => {
+          const name = activeRouteName(state);
+          if (name) track('screen', name);
+        }}
+      >
         <AuthProvider>
           <TeamProvider>
             {/* OrgProvider above SyncProvider: sync reads the teams_enabled

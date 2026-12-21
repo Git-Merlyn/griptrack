@@ -126,6 +126,14 @@ export default function SettingsPage() {
       )}
 
       {historyOpen && <OrgHistoryTable onClose={() => setHistoryOpen(false)} />}
+
+      {/* Beta activity monitor disclosure (see /privacy#beta-usage) */}
+      <p className="text-xs text-text/50">
+        Beta: usage information is recorded to help fix problems.{" "}
+        <a href="/privacy#beta-usage" className="underline hover:text-text">
+          Details
+        </a>
+      </p>
     </div>
   );
 }

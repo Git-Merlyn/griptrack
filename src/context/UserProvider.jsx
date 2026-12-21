@@ -7,6 +7,7 @@ import { isPlaceholderOrgName } from "@/lib/orgName";
 import { canSwitchTeams as roleCanSwitchTeams, isOrgAdmin } from "@shared/roles";
 import { computeEffectivePlan } from "@/lib/plan";
 import { bootstrapErrorReport } from "@/lib/bootstrapErrorReport";
+import { setActivityUser, track } from "@/lib/activity";
 
 // Ghost state when the session is NOT a platform-admin ghost (the normal case).
 const GHOST_OFF = { active: false, canWrite: false };
@@ -134,6 +135,7 @@ const UserProvider = ({ children }) => {
       if (cancelled) return;
 
       if (!session?.user) {
+        setActivityUser(null);
         bootstrappedUserIdRef.current = null;
         setAuthUser(null);
         setOrgId(null);
@@ -235,6 +237,9 @@ const UserProvider = ({ children }) => {
       // user (token refresh, tab refocus) don't need to repeat it.
       bootstrappedUserIdRef.current = session.user.id;
       setLoadingOrg(false);
+      // Beta activity monitor: one "open" per page load, for this person.
+      setActivityUser(session.user.id);
+      track("session", "open");
     };
 
     ensureOrgRef.current = ensureOrg;

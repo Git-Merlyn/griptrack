@@ -83,6 +83,11 @@ export default function GhostBar() {
         DEV{activeOrgId ? (writeArmed ? " · WRITE" : " · read-only") : ""}
       </span>
 
+      {/* Beta activity monitor (src/pages/admin/AdminActivityPage.jsx) */}
+      <a href="/admin/activity" className="underline underline-offset-2">
+        Activity
+      </a>
+
       <select
         className="bg-black/40 border border-white/20 rounded px-2 py-0.5 text-inherit max-w-[240px]"
         value={activeOrgId}
